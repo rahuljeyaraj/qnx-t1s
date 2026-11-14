@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+
+name: Bug report
+description: Something in the driver does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go through private
+        reporting instead; see SECURITY.md.
+
+        Logs can contain MAC addresses and serial numbers. Replace them
+        with placeholders if you prefer.
+  - type: input
+    id: driver-version
+    attributes:
+      label: Driver version
+      description: Release tag, or commit SHA if built from source.
+      placeholder: v0.1.0 or 1a2b3c4d5e6f
+    validations:
+      required: true
+  - type: input
+    id: sdp-version
+    attributes:
+      label: QNX SDP version
+      placeholder: "8.0.x"
+    validations:
+      required: true
+  - type: input
+    id: bsp-build
+    attributes:
+      label: BSP build
+      description: Name and build number of the board support package.
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: Board
+      placeholder: Raspberry Pi 4 Model B, 4 GB
+    validations:
+      required: true
+  - type: textarea
+    id: t1s-hardware
+    attributes:
+      label: T1S hardware
+      description: >-
+        MAC-PHY module, how it is wired (SPI bus, chip select, interrupt
+        and reset pins), and the other nodes on the segment with their
+        PLCA settings.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands and configuration, from boot to the problem.
+      placeholder: |
+        1. Start io-sock with ...
+        2. Run ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: slog2info
+    attributes:
+      label: slog2info output
+      description: Output of `slog2info` covering the problem.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Workarounds tried, related issues, other context.
