@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Example io-sock configuration file for devs-lan865x.so. Pass it to
+# io-sock with -o config=<file>, for example:
+#
+#   io-sock -o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
+#
+# Format, set by io-sock: one name="value" per line with no spaces, and
+# comment lines starting with '#'. Each setting below shows its default;
+# leave out any line to keep the default.
+#
+# This version of the driver has no chip access yet. Only
+# hw.lan865x.mac and hw.lan865x.verbose have an effect; the other
+# settings are read and shown with verbose="1".
+
+# io-spi device the chip is on (SPI0, chip select CE1 on the Raspberry Pi 4).
+hw.lan865x.spi="/dev/io-spi/spi0/dev1"
+
+# SPI clock in Hz. The LAN8650/1 accepts up to 25 MHz.
+hw.lan865x.spi_hz="15000000"
+
+# GPIO numbers of the chip's IRQ_N and RESET_N pins.
+hw.lan865x.irq_gpio="6"
+hw.lan865x.reset_gpio="5"
+
+# MAC address of lan865x0. The chip has no address of its own. The default
+# is a locally administered example address: give each node a unique one.
+hw.lan865x.mac="02:00:00:00:00:01"
+
+# PLCA node ID: 0 = coordinator, 1 to 254 = follower, 255 = PLCA off
+# (plain CSMA/CD).
+hw.lan865x.plca_id="255"
+
+# PLCA node count, used by the coordinator only.
+hw.lan865x.plca_count="8"
+
+# PLCA transmit opportunity timer, in bit times (100 ns). Must be the same
+# on every node of the segment.
+hw.lan865x.plca_to="32"
+
+# Extra frames a node may send in one transmit opportunity, and the burst
+# timer in bit times.
+hw.lan865x.plca_burst="0"
+hw.lan865x.plca_btmr="128"
+
+# 1 = protected register access: every data word on SPI is followed by its
+# complement, so corrupted words are detected.
+hw.lan865x.protected="0"
+
+# spi = the chip on SPI; sim = a simulated chip (only in a "make SIM=1"
+# build).
+hw.lan865x.backend="spi"
+
+# 1 = log the settings at load and extra diagnostics.
+hw.lan865x.verbose="0"
