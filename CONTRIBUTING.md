@@ -212,6 +212,7 @@ CI runs on every pull request and every push to `main`:
 | format | `clang-format --dry-run --Werror` on changed C files |
 | licence | `reuse lint` |
 | commits | subject format, body present, `Signed-off-by:` present, no `fixup!` or `WIP` |
+| host-tests | `make -C tests check` with gcc and the address and undefined-behaviour sanitizers |
 | spelling | `codespell` |
 
 CI cannot build the driver, because the QNX SDP is not available on

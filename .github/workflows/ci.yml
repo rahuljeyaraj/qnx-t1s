@@ -129,19 +129,18 @@ jobs:
           # Licence texts are kept exactly as published.
           skip: ./LICENSE,./LICENSES
 
-  # Enable when tests/ exists: unit tests for the TC6 core, built with
-  # the host gcc.
-  #
-  # host-tests:
-  #   name: host-tests
-  #   runs-on: ubuntu-24.04
-  #   timeout-minutes: 10
-  #   steps:
-  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-  #       with:
-  #         persist-credentials: false
-  #     - name: Build and run host tests
-  #       run: >-
-  #         make -C tests check
-  #         CC=gcc
-  #         CFLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -g"
+  # Unit tests for the portable driver code, built with the host gcc and
+  # run under the address and undefined-behaviour sanitizers.
+  host-tests:
+    name: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run host tests
+        run: >-
+          make -C tests check
+          CC=gcc
+          CFLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -g"
