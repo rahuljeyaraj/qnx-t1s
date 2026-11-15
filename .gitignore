@@ -3,3 +3,6 @@
 
 # Local editor workspace files
 *.code-workspace
+
+# Build output (make, make check)
+/build/
