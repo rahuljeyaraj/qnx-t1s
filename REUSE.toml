@@ -11,3 +11,11 @@ path = ["NOTICE", ".github/pull_request_template.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Rahul Jeyaraj"
 SPDX-License-Identifier = "Apache-2.0"
+
+# Imported unchanged from Apache NuttX; the upstream files carry an SPDX
+# licence tag but no copyright line.
+[[annotations]]
+path = ["src/oa_tc6.c", "src/oa_tc6.h"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "The Apache Software Foundation"
+SPDX-License-Identifier = "Apache-2.0"
