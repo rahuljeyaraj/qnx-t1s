@@ -35,6 +35,26 @@ t_eq_u32(const char *file, int line, uint32_t got, uint32_t want,
 	return (false);
 }
 
+bool
+t_eq_bytes(const char *file, int line, const uint8_t *got, const uint8_t *want,
+    size_t len, const char *got_expr, const char *want_expr)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		if (got[i] != want[i])
+			break;
+	}
+	if (i == len)
+		return (true);
+	t_failed = true;
+	printf("#   %s:%d: %s == %s (%zu bytes)\n", file, line, got_expr,
+	    want_expr, len);
+	printf("#     first difference at byte %zu: got 0x%02x, want 0x%02x\n",
+	    i, got[i], want[i]);
+	return (false);
+}
+
 void
 t_diag(const char *fmt, ...)
 {

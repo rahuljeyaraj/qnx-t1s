@@ -11,14 +11,18 @@ CC	?= cc
 CFLAGS	?= -Wall -Wextra -Werror -g
 # Kept out of CFLAGS so a CFLAGS given on the command line cannot drop it.
 STD	= -std=c99 -pedantic
-CPPFLAGS += -I../src
+CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
-TESTS	= test_hdr
+TESTS	= test_hdr test_sim
 BINS	= $(TESTS:%=$(BUILD)/%)
 
+# Sources each test program links besides its own file and the harness.
+SRCS_test_hdr	=
+SRCS_test_sim	= ../sim/macphy_sim.c
+
 HARNESS	= t.c t.h
-HDRS	= ../src/oa_tc6_hdr.h
+HDRS	= $(wildcard ../src/*.h ../sim/*.h)
 
 .PHONY: all check clean FORCE
 .DELETE_ON_ERROR:
@@ -40,8 +44,10 @@ $(BUILD)/flags: FORCE | $(BUILD)
 	    cmp -s - $@ || \
 	    echo '$(CC) $(STD) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS)' > $@
 
-$(BINS): $(BUILD)/%: %.c $(HARNESS) $(HDRS) $(BUILD)/flags | $(BUILD)
-	$(CC) $(STD) $(CPPFLAGS) $(CFLAGS) -o $@ $< t.c $(LDFLAGS)
+.SECONDEXPANSION:
+$(BINS): $(BUILD)/%: %.c $$(SRCS_$$*) $(HARNESS) $(HDRS) $(BUILD)/flags \
+    | $(BUILD)
+	$(CC) $(STD) $(CPPFLAGS) $(CFLAGS) -o $@ $< t.c $(SRCS_$*) $(LDFLAGS)
 
 $(BUILD):
 	mkdir -p $@

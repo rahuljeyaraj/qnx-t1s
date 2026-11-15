@@ -39,10 +39,16 @@ struct t_case {
 #define T_ASSERT(cond)	t_check(__FILE__, __LINE__, (cond), #cond)
 #define T_EQ_U32(got, want) \
 	t_eq_u32(__FILE__, __LINE__, (got), (want), #got, #want)
+/* len bytes at got equal those at want; reports the first difference. */
+#define T_EQ_BYTES(got, want, len) \
+	t_eq_bytes(__FILE__, __LINE__, (got), (want), (len), #got, #want)
 
 bool t_check(const char *file, int line, bool ok, const char *expr);
 bool t_eq_u32(const char *file, int line, uint32_t got, uint32_t want,
     const char *got_expr, const char *want_expr);
+bool t_eq_bytes(const char *file, int line, const uint8_t *got,
+    const uint8_t *want, size_t len, const char *got_expr,
+    const char *want_expr);
 /* Prints a "#" diagnostic line, for context after a failed check. */
 void t_diag(const char *fmt, ...);
 int t_main(const struct t_case *cases, size_t n);
