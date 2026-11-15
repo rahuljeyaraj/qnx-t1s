@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the io-sock driver devs-lan865x.so for QNX SDP 8.0 (aarch64le)
+# with qcc, and runs the host unit tests. One plain Makefile, in the style
+# of QNX's ure sample driver. See docs/build.md.
+#
+#   make          build build/aarch64le/devs-lan865x.so (needs the SDP
+#                 environment: source <sdp>/qnxsdp-env.sh)
+#   make check    build and run the host tests (gcc, no SDP needed)
+#   make clean    remove build/
+
+NAME	= devs-lan865x.so
+OUT	= build/aarch64le
+TARGET	= $(OUT)/$(NAME)
+
+# Directory holding sys/rpi_gpio.h from QNX's rpi-gpio project
+# (<checkout>/resmgr/public). Not used by this version of the driver.
+RPI_GPIO_INC ?=
+# 1 builds the simulated MAC-PHY into the driver. Not used by this version
+# of the driver.
+SIM ?= 0
+
+QCC	= qcc -Vgcc_ntoaarch64le
+NM	= ntoaarch64-nm
+
+# Each source file is built with one of three flag sets:
+#   DEVS  io-sock glue; io-sock (FreeBSD kernel) headers only
+#   QNX   QNX platform code and tools; QNX OS headers only
+#   PORT  portable C99; no OS headers, also built by the host tests
+DEVS_SRCS = src/if_lan865x.c
+QNX_SRCS =
+PORT_SRCS =
+
+# The io-sock driver flags, as set by the SDP's devs.mk and opt_global.mk.
+DEVS_INC = $(QNX_TARGET)/usr/include/devs
+DEVS_CFLAGS = \
+	-D__FreeBSD__ -D_KERNEL -DHAVE_KERNEL_OPTION_HEADERS -D__EXT \
+	-std=iso9899:1999 -fno-builtin-log -fno-strict-aliasing \
+	-Wno-pointer-sign -Wno-unused-but-set-variable -Wpointer-arith \
+	-Wmissing-prototypes -Wall -Werror -fwrapv \
+	-DSMP -DEARLY_AP_STARTUP -DVIMAGE -DALTQ -DDEV_NETMAP \
+	-D_STRINGS_H_INCLUDED -D_UNISTD_H_INCLUDED \
+	-I$(DEVS_INC) -I$(DEVS_INC)/contrib/ck/include \
+	-I$(DEVS_INC)/include_aarch64 -I$(DEVS_INC)/qnx \
+	-I$(DEVS_INC)/qnx-gen -I$(DEVS_INC)/sys-nto \
+	-Wextra
+QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
+PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
+
+# Only iosock_module_version and the linker sets io-sock reads
+# (__start_set_* / __stop_set_*) need to be visible outside the module.
+COMMON_CFLAGS = -O2 -g -fPIC -fvisibility=hidden $(DEPFLAGS)
+# Header dependencies. qcc ignores a bare -MMD, so pass it to the
+# preprocessor directly, which also needs the object name (-MT).
+DEPFLAGS = -Wp,-MMD,$(@:.o=.d),-MP,-MT,$@
+LDFLAGS = -shared -Wl,-h$(NAME) -Wl,-Bsymbolic
+
+DEVS_OBJS = $(DEVS_SRCS:src/%.c=$(OUT)/%.o)
+QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
+PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
+OBJS = $(DEVS_OBJS) $(QNX_OBJS) $(PORT_OBJS)
+
+.DEFAULT_GOAL = all
+.PHONY: all check clean help
+# qcc can leave a partial object behind when the compiler fails.
+.DELETE_ON_ERROR:
+
+# Goals that run qcc. check, clean and help work without the SDP.
+QCC_GOALS = $(filter-out check clean help,$(or $(MAKECMDGOALS),all))
+
+ifneq ($(QCC_GOALS),)
+ifeq ($(QNX_TARGET),)
+$(error QNX_TARGET is not set. Run "source <sdp>/qnxsdp-env.sh" first; see docs/build.md)
+endif
+endif
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(QCC) $(LDFLAGS) -o $@ $(OBJS)
+	@$(NM) -D --defined-only $@ | grep -qw iosock_module_version || \
+	    { echo "$@: iosock_module_version is not exported" >&2; \
+	      rm -f $@; exit 1; }
+
+$(DEVS_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(DEVS_CFLAGS) -c -o $@ $<
+
+$(QNX_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -c -o $@ $<
+
+$(PORT_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
+
+$(OUT):
+	mkdir -p $@
+
+check:
+	$(MAKE) -C tests check
+
+clean:
+	rm -rf build
+
+help:
+	@echo "Targets:"
+	@echo "  all    build $(TARGET) (default; needs the QNX SDP)"
+	@echo "  check  build and run the host tests (needs gcc)"
+	@echo "  clean  remove build/"
+
+# Header dependencies from the last qcc build. Read only for qcc goals: on
+# Windows they hold drive-letter paths that other hosts' make rejects.
+ifneq ($(QCC_GOALS),)
+-include $(OBJS:.o=.d)
+endif
