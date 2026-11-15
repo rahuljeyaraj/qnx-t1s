@@ -19,5 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   taken from an io-sock configuration file. It does not talk to the chip
   yet.
 - Host unit tests for the TC6 header and footer encoding (`make check`).
+- TC6 register access through control transactions, with protected
+  mode, tested on the host against a simulated LAN8650/1. The driver
+  does not use it yet.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

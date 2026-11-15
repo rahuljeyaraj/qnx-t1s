@@ -40,7 +40,8 @@ not use it yet.
 
 ## Run the host tests
 
-The protocol code is plain C99 and is tested on the build machine:
+The protocol code is plain C99 and is tested on the build machine,
+against a simulated LAN8650/1 (`sim/`), so the tests need no hardware:
 
 ```sh
 make check

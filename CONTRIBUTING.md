@@ -54,10 +54,13 @@ The points that matter most:
 - Tabs 8 wide, 80 columns. Return type on its own line. Function opening
   brace on its own line. `return (x);`.
 - `/* */` comments only.
-- `snake_case` names. Non-static symbols start with `lan865x_` or
-  `oa_tc6_`; everything else is `static`. Macros and enum values are
-  `UPPER_CASE`.
-- Register definitions live in `lan865x_reg.h` as `LAN865X_<REG>` and
+- `snake_case` names. Non-static symbols in the driver start with
+  `lan865x_` or `oa_tc6_`, those of the simulator with `sim_` and those
+  of the test harness with `t_`; everything else is `static`. Macros and
+  enum values are `UPPER_CASE`.
+- Register definitions: the OPEN Alliance standard registers live in
+  `oa_tc6_reg.h` as `OA_TC6_<REG>` and `OA_TC6_<REG>_<FIELD>`, the
+  LAN8650/1 registers in `lan865x_reg.h` as `LAN865X_<REG>` and
   `LAN865X_<REG>_<FIELD>`. No magic numbers in code.
 - Functions return `0` or a positive `errno` value.
 - Error paths use `goto` to labels named for what they undo, such as

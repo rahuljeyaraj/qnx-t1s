@@ -1,0 +1,89 @@
+<!--
+SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Architecture
+
+The driver is split into layers so that most of it is plain C99 that
+builds and runs on any machine. Only the top layer and the bottom layer
+know they are running inside QNX.
+
+```
+ io-sock (FreeBSD network stack)
+   |
+ io-sock glue          src/if_lan865x.c           io-sock headers only
+   |
+ chip layer            LAN8650/1 set-up           plain C99
+   |
+ TC6 protocol core     src/oa_tc6.c               plain C99
+   |
+ bus operations        struct oa_tc6_bus_ops
+   |                               |
+ QNX platform layer            simulator
+ io-spi, GPIO                  sim/macphy_sim.c   plain C99
+```
+
+## Layers
+
+**io-sock glue** (`src/if_lan865x.c`). The module that io-sock loads. It
+reads the settings, creates the `lan865x0` interface and connects it to
+the layers below. It is built with the io-sock driver headers and may not
+include QNX OS headers, because the io-sock headers redefine parts of the
+C library. In this version it creates the interface but does not use the
+layers below yet.
+
+**Chip layer.** Everything specific to the Microchip LAN8650/1: reset,
+identification, the configuration from Microchip's application note
+AN1760, the MAC address filter and PLCA. It uses only the core's register
+functions. It is not in the tree yet.
+
+**TC6 protocol core** (`src/oa_tc6.c`, `src/oa_tc6.h`). The OPEN Alliance
+10BASE-T1x MAC-PHY Serial Interface (TC6): building and checking the
+32-bit headers and footers, and register access through control
+transactions, including protected mode. It works with any TC6 MAC-PHY,
+holds no global state and takes no locks; the glue serialises all calls.
+Functions return 0 or a positive `errno` value and never log; the glue
+decides what to report. Field definitions are in `src/oa_tc6_hdr.h`, the
+TC6 standard registers in `src/oa_tc6_reg.h`.
+
+**Bus operations** (`struct oa_tc6_bus_ops` in `src/oa_tc6.h`). The only
+way the core reaches the chip: one full-duplex SPI transfer with chip
+select held low for its whole length, a delay, and the reset pin.
+
+**QNX platform layer.** The bus operations on real hardware, through
+io-spi and the GPIO resource manager. It is the only code that includes
+QNX OS headers. It is not in the tree yet.
+
+**Simulator** (`sim/macphy_sim.c`, `sim/macphy_sim.h`). A software
+LAN8650/1 behind the same bus operations, used by the host tests. It
+models the register file with the chip's reset values and access types,
+control transactions, header parity errors, loss of framing, resets and
+fault injection. It is written from the TC6 specification and the
+LAN8650/1 data sheet only, never from the driver code, so that a
+misreading in the driver makes a test fail instead of being repeated in
+the simulator.
+
+## Host tests
+
+`make check` builds the portable layers with the host compiler and runs
+the tests in `tests/` against the simulator. The expected header words in
+the tests were worked out from the TC6 specification separately from the
+code under test. CI runs the same tests with the address and
+undefined-behaviour sanitizers. See [build.md](build.md).
+
+## Where the code comes from
+
+| Files | Origin |
+|---|---|
+| `src/oa_tc6.c`, `src/oa_tc6.h` | Ported from Apache NuttX `drivers/net/oa_tc6/oa_tc6.c` and `oa_tc6.h`, commit `10334173310f4375fff4831c039d641dfb27b167`, Apache-2.0 |
+| All other files | Written for this project, Apache-2.0 |
+
+Ported code arrives in two commits: the upstream files unchanged
+(`import:`), then the port, so the second diff shows every change. The
+ported files keep the upstream copyright and licence notice, and
+[NOTICE](../NOTICE) carries the NuttX attribution.
+
+The driver contains no code from GPL drivers or from vendor code that is
+not open source. Behaviour follows the TC6 specification and the
+LAN8650/1 data sheet, and comments cite their sections.
