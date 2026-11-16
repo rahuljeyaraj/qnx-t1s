@@ -15,7 +15,7 @@ CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
 TESTS	= test_hdr test_sim test_ctrl test_data test_two_nodes test_chip \
-	  test_peer
+	  test_peer test_recovery
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
@@ -27,6 +27,8 @@ SRCS_test_two_nodes = ../src/oa_tc6.c ../sim/macphy_sim.c
 SRCS_test_chip	= ../src/oa_tc6.c ../src/lan865x.c ../src/lan865x_an1760.c \
 		  ../src/plca.c ../sim/macphy_sim.c
 SRCS_test_peer	= ../src/oa_tc6.c ../sim/macphy_sim.c ../sim/peer.c
+SRCS_test_recovery = ../src/lan865x_state.c ../src/oa_tc6.c ../src/lan865x.c \
+		  ../src/lan865x_an1760.c ../src/plca.c ../sim/macphy_sim.c
 
 HARNESS	= t.c t.h
 HDRS	= $(wildcard ../src/*.h ../sim/*.h)
