@@ -5,15 +5,16 @@
 # with qcc, and runs the host unit tests. One plain Makefile, in the style
 # of QNX's ure sample driver. See docs/build.md.
 #
-#   make          build build/aarch64le/devs-lan865x.so (needs the SDP
-#                 environment, source <sdp>/qnxsdp-env.sh, and
-#                 RPI_GPIO_INC)
+#   make          build build/aarch64le/devs-lan865x.so and the Pi check
+#                 tool t1s-spi-check (needs the SDP environment,
+#                 source <sdp>/qnxsdp-env.sh, and RPI_GPIO_INC)
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 
 NAME	= devs-lan865x.so
 OUT	= build/aarch64le
 TARGET	= $(OUT)/$(NAME)
+TOOL	= $(OUT)/t1s-spi-check
 
 # Directory holding sys/rpi_gpio.h from QNX's rpi-gpio project
 # (<checkout>/resmgr/public). Required: the header is not in the SDP and
@@ -63,6 +64,8 @@ DEVS_OBJS = $(DEVS_SRCS:src/%.c=$(OUT)/%.o)
 QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
 PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
 OBJS = $(DEVS_OBJS) $(QNX_OBJS) $(PORT_OBJS)
+# The tool links the platform layer and the core of the driver build.
+TOOL_OBJS = $(OUT)/t1s-spi-check.o $(QNX_OBJS) $(PORT_OBJS)
 
 .DEFAULT_GOAL = all
 .PHONY: all check clean help
@@ -84,7 +87,7 @@ $(error $(RPI_GPIO_INC)/sys/rpi_gpio.h not found. RPI_GPIO_INC must name <checko
 endif
 endif
 
-all: $(TARGET)
+all: $(TARGET) $(TOOL)
 
 $(TARGET): $(OBJS)
 	$(QCC) $(LDFLAGS) -o $@ $(OBJS)
@@ -92,11 +95,17 @@ $(TARGET): $(OBJS)
 	    { echo "$@: iosock_module_version is not exported" >&2; \
 	      rm -f $@; exit 1; }
 
+$(TOOL): $(TOOL_OBJS)
+	$(QCC) -o $@ $(TOOL_OBJS)
+
 $(DEVS_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(DEVS_CFLAGS) -c -o $@ $<
 
 $(QNX_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -c -o $@ $<
+
+$(OUT)/t1s-spi-check.o: tools/t1s-spi-check.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -Isrc -c -o $@ $<
 
 $(PORT_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
@@ -112,7 +121,7 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  all    build $(TARGET)"
+	@echo "  all    build $(TARGET) and $(TOOL)"
 	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC)"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
@@ -120,5 +129,5 @@ help:
 # Header dependencies from the last qcc build. Read only for qcc goals: on
 # Windows they hold drive-letter paths that other hosts' make rejects.
 ifneq ($(QCC_GOALS),)
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(OUT)/t1s-spi-check.d
 endif
