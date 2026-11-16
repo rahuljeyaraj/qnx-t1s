@@ -67,10 +67,15 @@ glue can include it. The glue does not use it yet.
 LAN8650/1 behind the same bus operations, used by the host tests. It
 models the register file with the chip's reset values and access types,
 control transactions, header parity errors, loss of framing, resets and
-fault injection. It is written from the TC6 specification and the
-LAN8650/1 data sheet only, never from the driver code, so that a
-misreading in the driver makes a test fail instead of being repeated in
-the simulator.
+fault injection. Its data path checks transmit chunks as TC6 requires,
+keeps a transmit buffer with credits, puts finished frames on a
+simulated wire with padding and FCS, filters received frames by MAC
+address, sends them to the host in chunks, and drives a model of the
+IRQ_N pin. Two simulators can be wired together, so two cores can
+exchange frames in the tests. It is written from the TC6 specification
+and the LAN8650/1 data sheet only, never from the driver code, so that
+a misreading in the driver makes a test fail instead of being repeated
+in the simulator.
 
 ## Host tests
 

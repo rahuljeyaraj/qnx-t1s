@@ -14,13 +14,24 @@
  *   TC6  OPEN Alliance 10BASE-T1x MAC-PHY Serial Interface, version 1.1
  *   DS   LAN8650/1 data sheet, DS60001734E
  *   AN   AN1760, LAN8650/1 Configuration Application Note, DS60001760G
+ *   802.3  IEEE 802.3 (frame padding and FCS)
  *
  * Modelled: the registers the driver uses, with their reset values and
  * access types; control transactions with any number of commands per
  * transaction, protected mode and address increment disable; header
  * parity errors; loss of framing; software and pin reset; the AN1760
- * indirect read. Data chunks carry no frame data: each one is answered
- * with an empty payload and a valid footer.
+ * indirect read.
+ *
+ * Data transactions carry frames both ways. Transmit chunks are checked
+ * as TC6 7.3.8 describes and collected in a buffer of 48 chunks; a
+ * complete frame goes to the wire, padded and with its FCS, through a
+ * callback (sim_set_wire(), sim_link()). Frames from the wire
+ * (sim_wire_rx()) pass the MAC address filter into a receive buffer and
+ * go to the host in receive chunks, aligned as CONFIG0.RFA selects (00
+ * and 01; 10 is treated as 01), with the FCS kept unless MAC_NCFGR.RFCS
+ * is set. Footers carry RCA, TXC, EXST and SYNC, and the IRQ_N pin
+ * follows TC6 7.7. Not modelled: sequence bits, timestamps, cut-through,
+ * the type ID filter, collisions and timing on the wire.
  *
  * Plain C99. The caller owns the memory: declare a struct macphy_sim and
  * pass it to sim_init(). Not thread-safe.
@@ -48,6 +59,26 @@
 #define SIM_DEVID_LAN8651_B1 0x00086512u
 #define SIM_DEVID_LAN8651_B0 0x00086511u
 
+/* Largest chunk payload, in bytes (DS 11.1.5: 32 or 64). */
+#define SIM_CHUNK_MAX 64
+
+/* Transmit buffer in chunks: BUFSTS.TXC after reset (DS 11.1.8). */
+#define SIM_TX_CHUNKS 48
+
+/*
+ * Receive buffer: bytes of frames waiting for the host, and frames. The
+ * data sheet gives no size; this is enough for two full-size frames.
+ */
+#define SIM_RX_BYTES  4096
+#define SIM_RX_FRAMES 64
+
+/*
+ * Frames on the wire, FCS included: at least 64 bytes, at most 1518, or
+ * 1536 with MAC_NCFGR.MAXFS (IEEE 802.3 4.4.2; DS 11.2.2).
+ */
+#define SIM_WIRE_MIN 64
+#define SIM_WIRE_MAX 1536
+
 /* One SPI transfer (one CS-low period) as the bus saw it. */
 struct sim_xfer_rec {
 	size_t len; /* bytes transferred; mosi/miso hold the first ones */
@@ -60,6 +91,14 @@ struct sim_flip {
 	bool armed;
 	size_t byte; /* offset in the transfer */
 	uint8_t mask;
+};
+
+/* A frame in the transmit or receive buffer. */
+struct sim_frame {
+	uint16_t start; /* offset in the buffer */
+	uint16_t len;	/* bytes */
+	uint8_t chunks; /* transmit: chunk slots the frame holds */
+	bool fd;	/* receive: report Frame Drop at its end */
 };
 
 struct macphy_sim {
@@ -76,8 +115,48 @@ struct macphy_sim {
 	unsigned hdr_bad;	   /* fault: transfers left to spoil */
 	struct sim_flip miso_flip; /* fault: flip a bit the host reads */
 	struct sim_flip mosi_flip; /* fault: flip a bit the chip reads */
-	uint32_t nxfers;	   /* transfers since sim_init() */
-	uint32_t mixed;		   /* transfers mixing data and control */
+	bool sa_active[4];	   /* MAC_SABn/SATn pair in use (DS 6.4.4) */
+
+	/* Transmit side: a byte ring of frames, in arrival order. */
+	uint8_t tx_buf[(SIM_TX_CHUNKS + 1) * SIM_CHUNK_MAX];
+	size_t tx_head; /* first byte of the oldest frame */
+	size_t tx_used; /* bytes of complete frames */
+	struct sim_frame txq[SIM_TX_CHUNKS]; /* complete frames */
+	unsigned int txq_head;
+	unsigned int txq_count;
+	unsigned int tx_slots; /* chunk slots in use */
+	int tx_state;	       /* where the frame from the host stands */
+	size_t tx_cur_len;     /* bytes of the frame being received */
+	unsigned int tx_cur_chunks;
+	bool wire_hold; /* keep complete frames off the wire */
+	void (*wire_fn)(void *arg, const uint8_t *frame, size_t len);
+	void *wire_arg;
+
+	/* Receive side: a byte ring of frames, in arrival order. */
+	uint8_t rx_buf[SIM_RX_BYTES];
+	size_t rx_head;
+	size_t rx_used;
+	struct sim_frame rxq[SIM_RX_FRAMES];
+	unsigned int rxq_head;
+	unsigned int rxq_count;
+	size_t rx_off;	    /* bytes of the oldest frame already sent */
+	bool rx_fd_pending; /* TC6 7.5.1: report a terminated frame */
+
+	/* IRQ_N (TC6 7.7) depends on the last data footer sent. */
+	uint32_t last_ftr;
+
+	bool fault_fd;		 /* next frame from the wire gets FD */
+	unsigned int fault_txc0; /* data chunks left with no credit */
+
+	/* Counters for the tests, since sim_init(). */
+	uint32_t nxfers;      /* transfers */
+	uint32_t mixed;	      /* transfers mixing data and control */
+	uint32_t tx_frames;   /* frames sent to the wire */
+	uint32_t tx_dropped;  /* complete frames too long to send */
+	uint32_t rx_frames;   /* frames taken into the receive buffer */
+	uint32_t rx_ignored;  /* RX off, SYNC 0, or filtered out */
+	uint32_t rx_bad;      /* wrong length or FCS on the wire */
+	uint32_t rx_overflow; /* no room: RXBOE */
 	unsigned trace_next;
 	unsigned trace_count;
 	struct sim_xfer_rec trace[SIM_TRACE_LEN];
@@ -102,6 +181,14 @@ void sim_delay_us(struct macphy_sim *s, uint32_t us);
  */
 void sim_reset_pin(struct macphy_sim *s, bool assert);
 
+/*
+ * True while IRQ_N is asserted (low): from a reset until STATUS0.RESETC
+ * is cleared (DS 4.1.2), and for the TC6 7.7 events: receive data, transmit
+ * credits or extended status that the last data footer did not show. A
+ * data chunk deasserts it; a control transaction does not.
+ */
+bool sim_irq_asserted(const struct macphy_sim *s);
+
 /* DEVID value from the next reset on, and now. */
 void sim_set_devid(struct macphy_sim *s, uint32_t devid);
 
@@ -112,13 +199,44 @@ void sim_set_reset_time(struct macphy_sim *s, uint32_t us);
 void sim_set_trim(struct macphy_sim *s, uint8_t addr, uint16_t val);
 
 /*
- * Reads or sets a register directly, ignoring access types. Unknown
- * registers read 0 and ignore pokes.
+ * Reads or sets a register directly, ignoring access types and side
+ * effects. Unknown registers read 0 and ignore pokes.
  */
 uint32_t sim_peek(const struct macphy_sim *s, unsigned int mms,
     unsigned int addr);
 void sim_poke(struct macphy_sim *s, unsigned int mms, unsigned int addr,
     uint32_t val);
+
+/*
+ * The wire. Frames the MAC sends go to fn(arg, frame, len), FCS included;
+ * with no fn they are counted and dropped. sim_link() wires two
+ * simulators to each other.
+ */
+void sim_set_wire(struct macphy_sim *s,
+    void (*fn)(void *arg, const uint8_t *frame, size_t len), void *arg);
+void sim_link(struct macphy_sim *a, struct macphy_sim *b);
+
+/*
+ * A frame arrives from the wire: len bytes, FCS included. The MAC takes
+ * it if SYNC = 1 and MAC_NCR.RXEN = 1, its length and FCS are right and
+ * the address filter passes it (DS 6.4, 6.5.1.5).
+ */
+void sim_wire_rx(struct macphy_sim *s, const uint8_t *frame, size_t len);
+
+/*
+ * While held, complete frames stay in the transmit buffer and hold their
+ * credits, as on a busy medium. sim_wire_release() sends up to n held
+ * frames and returns how many it sent; ending the hold sends them all.
+ */
+void sim_wire_hold(struct macphy_sim *s, bool on);
+unsigned int sim_wire_release(struct macphy_sim *s, unsigned int n);
+
+/*
+ * The frame the MAC puts on the wire for a frame from the host: padded
+ * with zeros to 60 bytes, then the FCS (802.3 3.2.8, 3.2.9). out must
+ * hold len + 4 bytes and at least 64. Returns the length on the wire.
+ */
+size_t sim_wire_frame(const uint8_t *frame, size_t len, uint8_t *out);
 
 /* Faults for the next transfer, or the next n transfers. */
 void sim_fault_miso_flip(struct macphy_sim *s, size_t byte, uint8_t mask);
@@ -126,6 +244,12 @@ void sim_fault_mosi_flip(struct macphy_sim *s, size_t byte, uint8_t mask);
 void sim_fault_hdr_bad(struct macphy_sim *s, unsigned int n);
 /* While on, MISO is all ones and MOSI is ignored. */
 void sim_fault_mute(struct macphy_sim *s, bool on);
+/* The next frame taken from the wire ends with FD = 1 (TC6 7.3.7). */
+void sim_fault_fd(struct macphy_sim *s);
+/* The next n data chunks find no transmit credit and report TXC = 0. */
+void sim_fault_txc_zero(struct macphy_sim *s, unsigned int n);
+/* The chip resets itself now: SYNC = 0, RESETC = 1 (TC6 7.6). */
+void sim_fault_reset(struct macphy_sim *s);
 
 /*
  * A recent transfer: back 0 is the last one, 1 the one before. NULL if
