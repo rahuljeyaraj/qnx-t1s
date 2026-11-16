@@ -72,6 +72,10 @@
 #include "lan865x_reg.h"
 #include "oa_tc6.h"
 #include "version.h"
+#ifdef LAN865X_SIM
+#include "macphy_sim.h"
+#include "peer.h"
+#endif
 
 /* Frames if_transmit may queue for the worker. */
 #define LAN865X_TXQ_LEN 64
@@ -236,6 +240,12 @@ struct lan865x_softc {
 
 	struct mtx sc_txq_mtx;
 	struct mbufq sc_txq; /* under sc_txq_mtx */
+
+#ifdef LAN865X_SIM
+	/* The simulated chip and the node on its wire; NULL for SPI. */
+	struct macphy_sim *sc_sim;
+	struct sim_peer *sc_peer;
+#endif
 };
 
 /* One chip per io-sock instance. */
@@ -394,10 +404,63 @@ lan865x_err_ok(struct lan865x_softc *sc)
 		    LAN865X_ERR_PPS) != 0);
 }
 
+#ifdef LAN865X_SIM
+/*
+ * The simulated chip (make SIM=1, hw.lan865x.backend="sim"): the MAC-PHY
+ * of sim/macphy_sim.c, with the node of sim/peer.c at 192.0.2.2 on its
+ * wire, behind the same bus operations as the real chip. The peer's
+ * replies go to the simulator after each transfer, never during one.
+ */
+static int
+lan865x_sim_xfer(void *arg, const uint8_t *tx, uint8_t *rx, size_t len)
+{
+	struct lan865x_softc *sc = arg;
+	int error;
+
+	error = sim_xfer(sc->sc_sim, tx, rx, len);
+	sim_peer_run(sc->sc_peer);
+	return (error);
+}
+
+static void
+lan865x_sim_delay_us(void *arg, uint32_t us)
+{
+	struct lan865x_softc *sc = arg;
+
+	sim_delay_us(sc->sc_sim, us);
+}
+
+static int
+lan865x_sim_reset_pin(void *arg, bool assert)
+{
+	struct lan865x_softc *sc = arg;
+
+	sim_reset_pin(sc->sc_sim, assert);
+	return (0);
+}
+
+static const struct oa_tc6_bus_ops lan865x_sim_bus_ops = {
+	.xfer = lan865x_sim_xfer,
+	.delay_us = lan865x_sim_delay_us,
+	.reset_pin = lan865x_sim_reset_pin,
+};
+
+static void
+lan865x_sim_open(struct lan865x_softc *sc)
+{
+	sc->sc_sim = malloc(sizeof(*sc->sc_sim), M_DEVBUF, M_WAITOK);
+	sc->sc_peer = malloc(sizeof(*sc->sc_peer), M_DEVBUF, M_WAITOK);
+	sim_init(sc->sc_sim);
+	sim_peer_init(sc->sc_peer, sc->sc_sim);
+	sc->sc_bus = &lan865x_sim_bus_ops;
+	sc->sc_bus_arg = sc;
+}
+#endif
+
 /*
  * Opens the bus the conf names and sets sc_bus and sc_bus_arg. Logs
  * what failed. Returns 0, EINVAL for a bad setting or ENXIO. Called at
- * attach; lan865x_qnx_destroy() closes it.
+ * attach; lan865x_qnx_destroy() and lan865x_backend_close() close it.
  */
 static int
 lan865x_backend_open(struct lan865x_softc *sc)
@@ -407,9 +470,14 @@ lan865x_backend_open(struct lan865x_softc *sc)
 	int error;
 
 	if (strcmp(conf->backend, "sim") == 0) {
+#ifdef LAN865X_SIM
+		lan865x_sim_open(sc);
+		return (0);
+#else
 		printf("lan865x: hw.lan865x.backend=\"sim\" needs a driver "
 		       "built with make SIM=1\n");
 		return (EINVAL);
+#endif
 	}
 	if (strcmp(conf->backend, "spi") != 0) {
 		printf("lan865x: hw.lan865x.backend=\"%s\" is not spi or sim\n",
@@ -446,10 +514,33 @@ lan865x_backend_open(struct lan865x_softc *sc)
 	return (0);
 }
 
-/* Whether IRQ_N is asserted. Worker thread. */
+/* Frees the simulated chip; lan865x_qnx_destroy() closes SPI and GPIO. */
+static void
+lan865x_backend_close(struct lan865x_softc *sc)
+{
+#ifdef LAN865X_SIM
+	free(sc->sc_peer, M_DEVBUF);
+	free(sc->sc_sim, M_DEVBUF);
+	sc->sc_peer = NULL;
+	sc->sc_sim = NULL;
+#else
+	(void)sc;
+#endif
+}
+
+/*
+ * Whether IRQ_N is asserted: the pin, or the simulated chip's model of
+ * it. Worker thread.
+ */
 static int
 lan865x_irq_asserted(struct lan865x_softc *sc, bool *asserted)
 {
+#ifdef LAN865X_SIM
+	if (sc->sc_sim != NULL) {
+		*asserted = sim_irq_asserted(sc->sc_sim);
+		return (0);
+	}
+#endif
 	return (lan865x_qnx_irq_asserted(sc->sc_q, asserted));
 }
 
@@ -1010,13 +1101,18 @@ lan865x_ioctl(if_t ifp, u_long cmd, caddr_t data)
 static void
 lan865x_print_chip(struct lan865x_softc *sc)
 {
+	const char *where;
 	unsigned int model, rev;
 
 	model = OA_TC6_GET(sc->sc_chip.devid, LAN865X_DEVID_MODEL);
 	rev = OA_TC6_GET(sc->sc_chip.devid, LAN865X_DEVID_REV);
+	where = sc->sc_conf.spi;
+#ifdef LAN865X_SIM
+	if (sc->sc_sim != NULL)
+		where = "the simulator";
+#endif
 	if_printf(sc->sc_ifp, "LAN%04x silicon %s on %s, driver %s\n", model,
-	    rev == LAN865X_DEVID_REV_B0 ? "B0" : "B1", sc->sc_conf.spi,
-	    LAN865X_VERSION);
+	    rev == LAN865X_DEVID_REV_B0 ? "B0" : "B1", where, LAN865X_VERSION);
 }
 
 /*
@@ -1055,7 +1151,7 @@ lan865x_load(void)
 	error = oa_tc6_init(&sc->sc_tc, sc->sc_bus, sc->sc_bus_arg,
 	    &lan865x_frame_ops, sc);
 	if (error != 0)
-		goto out_destroy_q;
+		goto out_close_backend;
 
 	/* The frame callbacks use the interface, from the first chunk on. */
 	ifp = if_alloc(IFT_ETHER);
@@ -1103,6 +1199,8 @@ lan865x_load(void)
 out_free_ifp:
 	ifmedia_removeall(&sc->sc_media);
 	if_free(ifp);
+out_close_backend:
+	lan865x_backend_close(sc);
 out_destroy_q:
 	lan865x_qnx_destroy(sc->sc_q);
 out_destroy_mtx:
@@ -1155,6 +1253,7 @@ lan865x_unload(void)
 	ifmedia_removeall(&sc->sc_media);
 	if_free(ifp);
 	lan865x_qnx_destroy(sc->sc_q);
+	lan865x_backend_close(sc);
 	mbufq_drain(&sc->sc_txq);
 	mbufq_drain(&sc->sc_rxq);
 	mtx_destroy(&sc->sc_txq_mtx);

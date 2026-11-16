@@ -42,5 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hw.lan865x.stats.*` sysctls show the protocol and chip error
   counters. If no chip answers, the load fails with a log line and
   io-sock keeps running.
+- `make SIM=1` builds the driver with the simulated LAN8650/1 and a
+  second node on its wire that answers ARP and ping, selected with
+  `hw.lan865x.backend="sim"`, to try the driver without hardware.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

@@ -8,22 +8,33 @@
 #   make          build build/aarch64le/devs-lan865x.so and the Pi check
 #                 tool t1s-spi-check (needs the SDP environment,
 #                 source <sdp>/qnxsdp-env.sh, and RPI_GPIO_INC)
+#   make SIM=1    the same with the simulated MAC-PHY built in, in
+#                 build/aarch64le-sim
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 
 NAME	= devs-lan865x.so
-OUT	= build/aarch64le
-TARGET	= $(OUT)/$(NAME)
-TOOL	= $(OUT)/t1s-spi-check
 
 # Directory holding sys/rpi_gpio.h from QNX's rpi-gpio project
 # (<checkout>/resmgr/public). Required: the header is not in the SDP and
 # not in this repository.
 RPI_GPIO_INC ?=
 RPI_GPIO_URL = https://gitlab.com/qnx/projects/rpi-gpio
-# 1 builds the simulated MAC-PHY into the driver. Not used by this version
-# of the driver.
+# 1 builds the simulated MAC-PHY and the node on its wire into the
+# driver, for hw.lan865x.backend="sim". Its objects go to a directory of
+# their own, because the glue is compiled differently.
 SIM ?= 0
+ifeq ($(SIM),0)
+OUT	= build/aarch64le
+SIM_SRCS =
+else ifeq ($(SIM),1)
+OUT	= build/aarch64le-sim
+SIM_SRCS = sim/macphy_sim.c sim/peer.c
+else
+$(error SIM must be 0 or 1)
+endif
+TARGET	= $(OUT)/$(NAME)
+TOOL	= $(OUT)/t1s-spi-check
 
 QCC	= qcc -Vgcc_ntoaarch64le
 NM	= ntoaarch64-nm
@@ -48,7 +59,7 @@ DEVS_CFLAGS = \
 	-I$(DEVS_INC) -I$(DEVS_INC)/contrib/ck/include \
 	-I$(DEVS_INC)/include_aarch64 -I$(DEVS_INC)/qnx \
 	-I$(DEVS_INC)/qnx-gen -I$(DEVS_INC)/sys-nto \
-	-Wextra
+	-Wextra $(if $(SIM_SRCS),-DLAN865X_SIM -Isim)
 QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -I$(RPI_GPIO_INC)
 PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
 
@@ -63,7 +74,8 @@ LDFLAGS = -shared -Wl,-h$(NAME) -Wl,-Bsymbolic
 DEVS_OBJS = $(DEVS_SRCS:src/%.c=$(OUT)/%.o)
 QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
 PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
-OBJS = $(DEVS_OBJS) $(QNX_OBJS) $(PORT_OBJS)
+SIM_OBJS = $(SIM_SRCS:sim/%.c=$(OUT)/%.o)
+OBJS = $(DEVS_OBJS) $(QNX_OBJS) $(PORT_OBJS) $(SIM_OBJS)
 # The tool links the platform layer and the core of the driver build.
 TOOL_OBJS = $(OUT)/t1s-spi-check.o $(QNX_OBJS) $(PORT_OBJS)
 
@@ -110,6 +122,9 @@ $(OUT)/t1s-spi-check.o: tools/t1s-spi-check.c | $(OUT)
 $(PORT_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
 
+$(SIM_OBJS): $(OUT)/%.o: sim/%.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(PORT_CFLAGS) -c -o $@ $<
+
 $(OUT):
 	mkdir -p $@
 
@@ -122,7 +137,8 @@ clean:
 help:
 	@echo "Targets:"
 	@echo "  all    build $(TARGET) and $(TOOL)"
-	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC)"
+	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC;"
+	@echo "         SIM=1 adds the simulated MAC-PHY)"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
 

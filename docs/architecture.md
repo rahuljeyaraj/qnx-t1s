@@ -98,7 +98,11 @@ IRQ_N pin. Two simulators can be wired together, so two cores can
 exchange frames in the tests. It is written from the TC6 specification
 and the LAN8650/1 data sheet only, never from the driver code, so that
 a misreading in the driver makes a test fail instead of being repeated
-in the simulator.
+in the simulator. A second node for the simulated wire (`sim/peer.c`,
+`sim/peer.h`) answers ARP requests and ping at 192.0.2.2. A driver built
+with `make SIM=1` contains both, so the whole driver above the bus
+operations runs inside io-sock with no 10BASE-T1S hardware
+(`hw.lan865x.backend="sim"`).
 
 ## Host tests
 
