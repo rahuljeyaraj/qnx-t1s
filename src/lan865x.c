@@ -257,6 +257,21 @@ lan865x_attach(struct lan865x *sc, struct oa_tc6 *tc,
 }
 
 int
+lan865x_probe(struct lan865x *sc)
+{
+	uint32_t v;
+	int error;
+
+	error = oa_tc6_probe(sc->tc, &v);
+	if (error != 0)
+		return (error);
+	if (OA_TC6_GET(v, OA_TC6_IDVER_MAJVER) != LAN865X_IDVER_MAJ ||
+	    OA_TC6_GET(v, OA_TC6_IDVER_MINVER) != LAN865X_IDVER_MIN)
+		return (ENODEV);
+	return (0);
+}
+
+int
 lan865x_enable(struct lan865x *sc, bool on)
 {
 	int error;

@@ -68,6 +68,7 @@ struct lan865x_qnx {
 
 	int spi_fd;
 	size_t spi_max;	    /* longest transfer, bytes */
+	uint32_t spi_hz;    /* clock asked for at open */
 	spi_xchng_t *xchng; /* exchange buffer, spi_max data bytes */
 
 	int gpio_fd;
@@ -189,12 +190,42 @@ lan865x_qnx_spi_devinfo(int fd, struct lan865x_qnx_spi_info *info)
 	return (0);
 }
 
+/*
+ * The system's spi.conf may configure the device for another chip, and
+ * io-spi lets any client change the settings (it has no exclusive open),
+ * so the mode and clock are set, then read back and checked.
+ */
+static int
+lan865x_qnx_spi_setup(int fd, uint32_t hz, struct lan865x_qnx_spi_info *info)
+{
+	struct lan865x_qnx_spi_info got;
+	spi_cfg_t cfg;
+	int error;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.mode = LAN865X_QNX_SPI_MODE;
+	cfg.clock_rate = hz;
+	error = devctl(fd, DCMD_SPI_SET_CONFIG, &cfg, sizeof(cfg), NULL);
+	if (error != EOK)
+		return (error);
+
+	memset(&got, 0, sizeof(got));
+	error = lan865x_qnx_spi_devinfo(fd, &got);
+	if (info != NULL)
+		*info = got;
+	if (error != 0)
+		return (error);
+	/* The controller divides its input clock and may round down. */
+	if ((got.mode & LAN865X_QNX_SPI_MODE_CHECK) != LAN865X_QNX_SPI_MODE ||
+	    got.current_clkrate == 0 || got.current_clkrate > hz)
+		return (EIO);
+	return (0);
+}
+
 int
 lan865x_qnx_spi_open(struct lan865x_qnx *q, const char *path, uint32_t hz,
     size_t max_len, struct lan865x_qnx_spi_info *info)
 {
-	struct lan865x_qnx_spi_info got;
-	spi_cfg_t cfg;
 	int error, fd;
 
 	if (q->spi_fd != -1 || hz == 0 || max_len == 0 ||
@@ -204,30 +235,9 @@ lan865x_qnx_spi_open(struct lan865x_qnx *q, const char *path, uint32_t hz,
 	fd = open(path, O_RDWR);
 	if (fd == -1)
 		return (errno);
-
-	/*
-	 * The system's spi.conf may configure the device for another chip,
-	 * so set the mode and clock on every open.
-	 */
-	memset(&cfg, 0, sizeof(cfg));
-	cfg.mode = LAN865X_QNX_SPI_MODE;
-	cfg.clock_rate = hz;
-	error = devctl(fd, DCMD_SPI_SET_CONFIG, &cfg, sizeof(cfg), NULL);
-	if (error != EOK)
-		goto out_close;
-
-	memset(&got, 0, sizeof(got));
-	error = lan865x_qnx_spi_devinfo(fd, &got);
-	if (info != NULL)
-		*info = got;
+	error = lan865x_qnx_spi_setup(fd, hz, info);
 	if (error != 0)
 		goto out_close;
-	/* The controller divides its input clock and may round down. */
-	if ((got.mode & LAN865X_QNX_SPI_MODE_CHECK) != LAN865X_QNX_SPI_MODE ||
-	    got.current_clkrate == 0 || got.current_clkrate > hz) {
-		error = EIO;
-		goto out_close;
-	}
 
 	q->xchng = malloc(sizeof(spi_xchng_t) + max_len);
 	if (q->xchng == NULL) {
@@ -235,12 +245,22 @@ lan865x_qnx_spi_open(struct lan865x_qnx *q, const char *path, uint32_t hz,
 		goto out_close;
 	}
 	q->spi_max = max_len;
+	q->spi_hz = hz;
 	q->spi_fd = fd;
 	return (0);
 
 out_close:
 	close(fd);
 	return (error);
+}
+
+int
+lan865x_qnx_spi_reconfig(struct lan865x_qnx *q,
+    struct lan865x_qnx_spi_info *info)
+{
+	if (q->spi_fd == -1)
+		return (EINVAL);
+	return (lan865x_qnx_spi_setup(q->spi_fd, q->spi_hz, info));
 }
 
 int

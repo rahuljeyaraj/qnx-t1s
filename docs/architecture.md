@@ -42,6 +42,12 @@ queue, so sending a frame never waits for SPI. The glue is built with
 the io-sock driver headers and may not include QNX OS headers, because
 the io-sock headers redefine parts of the C library.
 
+**Interface states** (`src/lan865x_state.c`, `src/lan865x_state.h`).
+The glue's state machine, kept apart as plain decisions so the host
+tests can check every transition: given a state and an event, the next
+state and what the glue must do. The glue carries the actions out. See
+[Interface states](#interface-states) below.
+
 **Chip layer** (`src/lan865x.c`, `src/lan865x.h`, `src/lan865x_an1760.c`,
 `src/plca.c`, `src/plca.h`). Everything specific to the Microchip
 LAN8650/1: a reset through the RESET_N pin, identification by the DEVID
@@ -103,6 +109,38 @@ in the simulator. A second node for the simulated wire (`sim/peer.c`,
 with `make SIM=1` contains both, so the whole driver above the bus
 operations runs inside io-sock with no 10BASE-T1S hardware
 (`hw.lan865x.backend="sim"`).
+
+## Interface states
+
+| State | Meaning |
+|---|---|
+| `DETACHED` | Module loaded, no chip yet |
+| `DOWN` | Chip configured, MAC off, interface down |
+| `UP` | MAC on, frames move |
+| `REINIT` | The chip lost its configuration and is configured again |
+| `RECOVERY` | The chip does not answer; it is probed on every tick |
+
+| From | Event | To | What the glue does |
+|---|---|---|---|
+| `DETACHED` | chip configured at load | `DOWN` | |
+| `DOWN` | interface up | `UP` | MAC on with the current address and promiscuous flag, link poll |
+| `UP` | interface down | `DOWN` | link down, waiting frames dropped, MAC off |
+| `UP` | tick | `UP` | link poll |
+| `DOWN`, `UP` | footer SYNC = 0, STATUS0.RESETC, or a STATUS1 error that needs a reset | `REINIT` | log, link down, reset and configure the chip; the frame being sent is kept and sent again from its start |
+| `DOWN`, `UP` | 3 failed transactions in a row (footer parity, control echo, SPI error) | `RECOVERY` | log, link down, waiting frames dropped and counted |
+| `DOWN`, `UP` | a transaction with a good answer | same | failure count back to 0 |
+| `REINIT` | configured | `UP` or `DOWN` | log; MAC on and link poll if the interface is up, MAC off if not |
+| `REINIT` | configuring failed | `RECOVERY` | log (not again while in `RECOVERY`), waiting frames dropped and counted |
+| `RECOVERY` | tick | `RECOVERY` | on SPI, set the SPI mode and clock again; read IDVER |
+| `RECOVERY` | IDVER reads 1.1 | `REINIT` | reset and configure the chip |
+| `REINIT`, `RECOVERY` | interface up or down | same | remembered for the way out; down also drops the waiting frames |
+
+The link is reported down whenever `UP` is left, and up again only
+when the link poll after a new configuration says so. Every event of
+the worker (interrupt, kick, tick) moves at least one data chunk while
+the chip answers, so the tick also finds data whose interrupt edge was
+missed. While the chip does not answer, frames handed to the driver
+are dropped and counted, so none goes out late once it is back.
 
 ## Host tests
 

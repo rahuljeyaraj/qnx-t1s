@@ -45,5 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make SIM=1` builds the driver with the simulated LAN8650/1 and a
   second node on its wire that answers ARP and ping, selected with
   `hw.lan865x.backend="sim"`, to try the driver without hardware.
+- Recovery: when the chip resets itself the driver configures it again
+  and brings the link back; when it stops answering, the link goes down
+  and the driver probes it every second, then configures it again. A
+  driver built with `make SIM=1` has `hw.lan865x.sim.*` sysctls that
+  make the simulated chip reset, fall silent, flip bits on MISO, receive
+  a burst of frames or lose an interrupt.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

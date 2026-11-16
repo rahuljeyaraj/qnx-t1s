@@ -77,6 +77,15 @@ int lan865x_qnx_spi_open(struct lan865x_qnx *q, const char *path, uint32_t hz,
     size_t max_len, struct lan865x_qnx_spi_info *info);
 
 /*
+ * Sets and checks the mode and clock of the open device again, as
+ * lan865x_qnx_spi_open() did: io-spi lets other clients change them.
+ * Same errors and *info as there; the device stays open. Worker thread,
+ * when the chip stopped answering.
+ */
+int lan865x_qnx_spi_reconfig(struct lan865x_qnx *q,
+    struct lan865x_qnx_spi_info *info);
+
+/*
  * Reads the SPI settings of an io-spi device without changing them.
  * Opens and closes path; needs no lan865x_qnx state. For diagnostics.
  */

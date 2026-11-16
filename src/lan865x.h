@@ -87,6 +87,13 @@ int lan865x_attach(struct lan865x *sc, struct oa_tc6 *tc,
  */
 int lan865x_reinit(struct lan865x *sc);
 
+/*
+ * Whether a chip that stopped answering answers again: OA_IDVER reads
+ * as a LAN8650/1's (oa_tc6_probe()). ENODEV for another value. Changes
+ * nothing on the chip; lan865x_reinit() follows.
+ */
+int lan865x_probe(struct lan865x *sc);
+
 /* Turns MAC transmit and receive on or off (data sheet 6.5.1.4, 6.5.1.5). */
 int lan865x_enable(struct lan865x *sc, bool on);
 
