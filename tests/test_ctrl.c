@@ -36,10 +36,20 @@ bus_delay_us(void *arg, uint32_t us)
 	sim_delay_us(arg, us);
 }
 
+/* When RESET_N was last asserted and released, in simulated time. */
+static uint64_t pin_on_us, pin_off_us;
+static int pin_fail; /* errno reset_pin returns, if not 0 */
+
 static int
 bus_reset_pin(void *arg, bool assert)
 {
+	if (pin_fail != 0)
+		return (pin_fail);
 	sim_reset_pin(arg, assert);
+	if (assert)
+		pin_on_us = sim.now_us;
+	else
+		pin_off_us = sim.now_us;
 	return (0);
 }
 
@@ -69,6 +79,7 @@ static void
 setup(void)
 {
 	bus_fail = 0;
+	pin_fail = 0;
 	sim_init(&sim);
 	T_ASSERT(oa_tc6_init(&tc, &bus, &sim, NULL, NULL) == 0);
 }
@@ -355,6 +366,47 @@ test_sw_reset_timeout(void)
 }
 
 /*
+ * Reset through RESET_N: held for at least the time asked, then the
+ * same end as a software reset (TC6 9.2.4, 9.2.8.8): every register at
+ * its default, RESETC cleared, protection off.
+ */
+static void
+test_pin_reset(void)
+{
+	uint32_t v;
+
+	setup();
+	sim_set_reset_time(&sim, 2500);
+	T_ASSERT(oa_tc6_write(&tc, OA_TC6_CONFIG0, 0x00009006) == 0);
+	T_ASSERT(oa_tc6_write(&tc, OA_TC6_STATUS0, OA_TC6_STATUS0_RESETC) == 0);
+	T_ASSERT(oa_tc6_set_protected(&tc, true) == 0);
+	T_ASSERT(oa_tc6_pin_reset(&tc, 10) == 0);
+	T_ASSERT(pin_off_us >= pin_on_us + 10);
+	T_ASSERT(sim.now_us >= pin_off_us + 2500);
+	T_EQ_U32(sim_peek(&sim, 0, 0x0008), 0);
+	T_ASSERT(oa_tc6_read(&tc, OA_TC6_CONFIG0, &v) == 0);
+	T_EQ_U32(v, 0x00000006);
+	T_ASSERT(last_len() == 12);
+}
+
+/* No reset pin, a failing pin, a chip that never comes back. */
+static void
+test_pin_reset_bad(void)
+{
+	static const struct oa_tc6_bus_ops nopin = { bus_xfer, bus_delay_us,
+		NULL };
+
+	T_ASSERT(oa_tc6_init(&tc, &nopin, &sim, NULL, NULL) == 0);
+	T_ASSERT(oa_tc6_pin_reset(&tc, 10) == EINVAL);
+	setup();
+	pin_fail = ENXIO;
+	T_ASSERT(oa_tc6_pin_reset(&tc, 10) == ENXIO);
+	pin_fail = 0;
+	sim_set_reset_time(&sim, 1000000);
+	T_ASSERT(oa_tc6_pin_reset(&tc, 10) == ETIMEDOUT);
+}
+
+/*
  * read_n and write_n with LEN 0, 1, 3 and 127: MAC registers from
  * MAC_HRB on (DS 11.2.3-11.2.12); addresses past MAC_SAT4 are not
  * implemented and read 0, except MAC_TI at 0x0077 (DS 11.2.24).
@@ -576,6 +628,8 @@ static const struct t_case cases[] = {
 	T_CASE(test_rmw),
 	T_CASE(test_sw_reset),
 	T_CASE(test_sw_reset_timeout),
+	T_CASE(test_pin_reset),
+	T_CASE(test_pin_reset_bad),
 	T_CASE(test_n),
 	T_CASE(test_n_bad),
 	T_CASE(test_protected),

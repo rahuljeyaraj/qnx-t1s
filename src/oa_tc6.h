@@ -218,9 +218,19 @@ int oa_tc6_set_protected(struct oa_tc6 *tc, bool on);
 /*
  * Software reset (TC6 9.2.4): sets SWRESET, waits for STATUS0.RESETC and
  * clears it. The chip comes back with every register at its default,
- * SYNC = 0 and protection off.
+ * SYNC = 0 and protection off. The core then treats the chip's buffers
+ * as empty: a frame being received is dropped, and the pending frame
+ * stays pending, to be sent again from its start.
  */
 int oa_tc6_sw_reset(struct oa_tc6 *tc);
+
+/*
+ * Hardware reset: asserts RESET_N through the bus's reset_pin for at
+ * least assert_us microseconds (the chip's data sheet gives the
+ * minimum), releases it, then finishes as oa_tc6_sw_reset() does.
+ * EINVAL if the bus has no reset_pin; ETIMEDOUT if RESETC never comes.
+ */
+int oa_tc6_pin_reset(struct oa_tc6 *tc, uint32_t assert_us);
 
 /*
  * Queues one frame of OA_TC6_TX_FRAME_MIN to OA_TC6_TX_FRAME_MAX bytes,

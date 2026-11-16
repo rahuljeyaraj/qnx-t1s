@@ -576,9 +576,40 @@ oa_tc6_set_protected(struct oa_tc6 *tc, bool on)
 }
 
 /*
+ * A reset sets every register to its default (9.2.4.2), which turns
+ * protection off, and empties the chip's buffers: the last footer no
+ * longer holds, a frame being received is lost, and the pending frame
+ * must be sent again from its start. It stays pending; tx_done is only
+ * called from oa_tc6_service().
+ */
+static void
+oa_tc6_chip_was_reset(struct oa_tc6 *tc)
+{
+	tc->prot = false;
+	tc->ftr_known = false;
+	oa_tc6_rx_drop(tc);
+	if (tc->tx_pending && tc->tx_off != 0) {
+		tc->tx_off = 0;
+		tc->cnt.tx_restarts++;
+	}
+}
+
+/* After a reset: wait for STATUS0.RESETC, then clear it (9.2.8.8). */
+static int
+oa_tc6_reset_done(struct oa_tc6 *tc)
+{
+	int error;
+
+	oa_tc6_chip_was_reset(tc);
+	error = oa_tc6_wait_resetc(tc);
+	if (error != 0)
+		return (error);
+	return (oa_tc6_write(tc, OA_TC6_STATUS0, OA_TC6_STATUS0_RESETC));
+}
+
+/*
  * The chip resets when CS goes high after the write (9.2.4.2), so the
- * write's echo is still valid. A reset sets every register to its
- * default (9.2.4.2), which turns protection off.
+ * write's echo is still valid.
  */
 int
 oa_tc6_sw_reset(struct oa_tc6 *tc)
@@ -588,11 +619,29 @@ oa_tc6_sw_reset(struct oa_tc6 *tc)
 	error = oa_tc6_write(tc, OA_TC6_RESET, OA_TC6_RESET_SWRESET);
 	if (error != 0)
 		return (error);
-	tc->prot = false;
-	error = oa_tc6_wait_resetc(tc);
+	return (oa_tc6_reset_done(tc));
+}
+
+/*
+ * The external reset pin is one of the reset sources of 9.2.4; while it
+ * is asserted the chip does not answer, and it starts again once it is
+ * released.
+ */
+int
+oa_tc6_pin_reset(struct oa_tc6 *tc, uint32_t assert_us)
+{
+	int error;
+
+	if (tc->bus->reset_pin == NULL)
+		return (EINVAL);
+	error = tc->bus->reset_pin(tc->bus_arg, true);
 	if (error != 0)
 		return (error);
-	return (oa_tc6_write(tc, OA_TC6_STATUS0, OA_TC6_STATUS0_RESETC));
+	tc->bus->delay_us(tc->bus_arg, assert_us);
+	error = tc->bus->reset_pin(tc->bus_arg, false);
+	if (error != 0)
+		return (error);
+	return (oa_tc6_reset_done(tc));
 }
 
 int

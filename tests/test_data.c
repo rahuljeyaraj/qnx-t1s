@@ -753,6 +753,45 @@ test_sync_lost(void)
 	T_EQ_U32(tx_error, 0);
 }
 
+/*
+ * A reset while a frame is half sent each way empties the chip's buffers
+ * (TC6 9.2.4.2): the frame being received is lost; the one being sent
+ * stays pending, no frame data goes out before a fresh footer shows the
+ * chip configured (TC6 7.6), and then the frame goes again from its
+ * start and arrives whole, once.
+ */
+static void
+test_reset_mid_frame(void)
+{
+	static uint8_t f[OA_TC6_TX_FRAME_MAX];
+	unsigned int before;
+
+	setup();
+	make_frame(f, 1514, 15);
+	rx_from_wire(1000, 16);
+	T_ASSERT(oa_tc6_tx_frame(&tc, f, 1514) == 0);
+	T_ASSERT(oa_tc6_service(&tc, 4, NULL) == 0);
+	T_EQ_U32(counters().rx_incomplete, 0);
+	T_ASSERT(oa_tc6_pin_reset(&tc, 10) == 0);
+	T_ASSERT(oa_tc6_tx_pending(&tc));
+	T_EQ_U32(ntx_done, 0);
+	T_EQ_U32(counters().tx_restarts, 1);
+	T_EQ_U32(counters().rx_incomplete, 1);
+
+	before = tx_chunks(0);
+	T_ASSERT(oa_tc6_service(&tc, OA_TC6_MAX_BURST, NULL) == ENXIO);
+	T_EQ_U32(tx_chunks(0), before);
+	T_EQ_U32(counters().tx_restarts, 1);
+
+	configure();
+	T_ASSERT(run(OA_TC6_MAX_BURST) == 0);
+	T_EQ_U32(nwout, 1);
+	T_EQ_BYTES(wout[0], f, 1514);
+	T_EQ_U32(ntx_done, 1);
+	T_EQ_U32(tx_error, 0);
+	T_EQ_U32(sim_peek(&sim, 0, 0x0008) & OA_TC6_STATUS0_TXPE, 0);
+}
+
 /* A failed transfer: its error is returned and the frame starts over. */
 static void
 test_bus_error(void)
@@ -808,6 +847,7 @@ static const struct t_case cases[] = {
 	T_CASE(test_hdr_bad),
 	T_CASE(test_tx_give_up),
 	T_CASE(test_sync_lost),
+	T_CASE(test_reset_mid_frame),
 	T_CASE(test_bus_error),
 	T_CASE(test_irq),
 };
