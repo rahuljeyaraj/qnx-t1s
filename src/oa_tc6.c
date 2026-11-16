@@ -576,6 +576,26 @@ oa_tc6_set_protected(struct oa_tc6 *tc, bool on)
 }
 
 /*
+ * A protected read of a chip that is not protected fails its complement
+ * check (7.4.4), so the probe cannot tell such a chip from a silent one
+ * without the second, unprotected read.
+ */
+int
+oa_tc6_probe(struct oa_tc6 *tc, uint32_t *idver)
+{
+	int error;
+
+	error = oa_tc6_read(tc, OA_TC6_IDVER, idver);
+	if (error == 0 || !tc->prot)
+		return (error);
+	tc->prot = false;
+	error = oa_tc6_read(tc, OA_TC6_IDVER, idver);
+	if (error != 0)
+		tc->prot = true;
+	return (error);
+}
+
+/*
  * A reset sets every register to its default (9.2.4.2), which turns
  * protection off, and empties the chip's buffers: the last footer no
  * longer holds, a frame being received is lost, and the pending frame
@@ -667,6 +687,24 @@ oa_tc6_tx_pending(const struct oa_tc6 *tc)
 }
 
 /*
+ * The chip may hold the start of the dropped frame. The next frame starts
+ * with SV, which ends it: the chip takes the new frame or drops both, and
+ * may report TXPE (7.3.8.1).
+ */
+bool
+oa_tc6_data_reset(struct oa_tc6 *tc)
+{
+	bool pending;
+
+	pending = tc->tx_pending;
+	tc->tx_pending = false;
+	tc->tx_off = 0;
+	tc->ftr_known = false;
+	oa_tc6_rx_drop(tc);
+	return (pending);
+}
+
+/*
  * One data transaction after another, each planned from the footer
  * before it. After a bad-header footer the next transaction starts again
  * with one chunk, since the credit is unknown. A failed transfer leaves
@@ -723,6 +761,7 @@ oa_tc6_service(struct oa_tc6 *tc, unsigned int max_chunks,
 		}
 	}
 	s.sync = tc->sync;
+	s.ftr_ok = tc->ftr_known;
 	if (tc->ftr_known) {
 		s.rca = tc->rca;
 		s.txc = tc->txc;

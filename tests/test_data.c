@@ -813,6 +813,74 @@ test_bus_error(void)
 }
 
 /*
+ * A data reset drops a frame half sent each way without tx_done, and
+ * the next transaction carries no frame data until a fresh footer. A
+ * frame queued after it goes out whole.
+ */
+static void
+test_data_reset(void)
+{
+	static uint8_t f[OA_TC6_TX_FRAME_MAX];
+	unsigned int before;
+
+	setup();
+	T_ASSERT(!oa_tc6_data_reset(&tc));
+	make_frame(f, 1514, 21);
+	rx_from_wire(1000, 22);
+	T_ASSERT(oa_tc6_tx_frame(&tc, f, 1514) == 0);
+	T_ASSERT(oa_tc6_service(&tc, 4, NULL) == 0);
+	T_ASSERT(oa_tc6_data_reset(&tc));
+	T_ASSERT(!oa_tc6_tx_pending(&tc));
+	T_EQ_U32(ntx_done, 0);
+	T_EQ_U32(counters().rx_incomplete, 1);
+	T_ASSERT(!oa_tc6_data_reset(&tc));
+
+	make_frame(f, 100, 23);
+	T_ASSERT(oa_tc6_tx_frame(&tc, f, 100) == 0);
+	before = nlog;
+	T_ASSERT(oa_tc6_service(&tc, 1, NULL) == 0);
+	T_EQ_U32(nlog - before, 1);
+	T_EQ_U32(tx_chunks(before), 0);
+	T_ASSERT(run(OA_TC6_MAX_BURST) == 0);
+	T_EQ_U32(ngot, 0);
+	T_EQ_U32(ntx_done, 1);
+	T_EQ_U32(tx_error, 0);
+	T_ASSERT(nwout >= 1);
+	T_EQ_U32(wout_len[nwout - 1], 104);
+	T_EQ_BYTES(wout[nwout - 1], f, 100);
+	T_EQ_U32(counters().tx_dropped, 0);
+}
+
+/*
+ * ftr_ok tells a call that read a good footer from one that did not: a
+ * silent chip (MISO all ones fails the parity check, TC6 8.5.2) or a
+ * damaged last footer.
+ */
+static void
+test_ftr_ok(void)
+{
+	struct oa_tc6_status st;
+
+	setup();
+	T_ASSERT(oa_tc6_service(&tc, 1, &st) == 0);
+	T_ASSERT(st.ftr_ok);
+	sim_fault_mute(&sim, true);
+	T_ASSERT(oa_tc6_service(&tc, 1, &st) == 0);
+	T_ASSERT(!st.ftr_ok);
+	T_EQ_U32(st.rca, 0);
+	T_EQ_U32(st.txc, 0);
+	sim_fault_mute(&sim, false);
+	T_ASSERT(oa_tc6_service(&tc, 1, &st) == 0);
+	T_ASSERT(st.ftr_ok);
+	/* Byte 64 is the top of the only footer. */
+	sim_fault_miso_flip(&sim, 64, 0x01);
+	T_ASSERT(oa_tc6_service(&tc, 1, &st) == 0);
+	T_ASSERT(!st.ftr_ok);
+	T_ASSERT(oa_tc6_service(&tc, 1, &st) == 0);
+	T_ASSERT(st.ftr_ok);
+}
+
+/*
  * IRQ_N (TC6 7.7): after a transaction that ended with RCA = 0, a frame
  * from the wire asserts it, and the next data chunk deasserts it.
  */
@@ -849,6 +917,8 @@ static const struct t_case cases[] = {
 	T_CASE(test_sync_lost),
 	T_CASE(test_reset_mid_frame),
 	T_CASE(test_bus_error),
+	T_CASE(test_data_reset),
+	T_CASE(test_ftr_ok),
 	T_CASE(test_irq),
 };
 

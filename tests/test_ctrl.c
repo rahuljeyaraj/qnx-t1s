@@ -582,6 +582,45 @@ test_not_answering(void)
 	T_ASSERT(oa_tc6_write(&tc, OA_TC6_CONFIG0, 0x00009006) == EIO);
 }
 
+/*
+ * The probe reads IDVER in the mode in use. A protected core finds a
+ * chip that reset itself, which has protection off (TC6 9.2.4.2), with
+ * a second, unprotected read and stays unprotected; a silent chip fails
+ * both reads and the mode stays.
+ */
+static void
+test_probe(void)
+{
+	uint32_t v;
+
+	setup();
+	T_ASSERT(oa_tc6_probe(&tc, &v) == 0);
+	T_EQ_U32(v, 0x00000011);
+	T_ASSERT(last_len() == 12);
+
+	T_ASSERT(oa_tc6_set_protected(&tc, true) == 0);
+	T_ASSERT(oa_tc6_probe(&tc, &v) == 0);
+	T_ASSERT(last_len() == 16);
+
+	sim_fault_mute(&sim, true);
+	T_ASSERT(oa_tc6_probe(&tc, &v) == EIO);
+	sim_fault_mute(&sim, false);
+	T_ASSERT(oa_tc6_read(&tc, OA_TC6_IDVER, &v) == 0);
+	T_ASSERT(last_len() == 16);
+
+	sim_fault_reset(&sim);
+	v = 0;
+	T_ASSERT(oa_tc6_probe(&tc, &v) == 0);
+	T_EQ_U32(v, 0x00000011);
+	T_ASSERT(last_len() == 12);
+	T_ASSERT(oa_tc6_read(&tc, OA_TC6_IDVER, &v) == 0);
+	T_ASSERT(last_len() == 12);
+
+	bus_fail = ENXIO;
+	T_ASSERT(oa_tc6_probe(&tc, &v) == ENXIO);
+	bus_fail = 0;
+}
+
 /* A failing bus: its errno comes back unchanged. */
 static void
 test_bus_error(void)
@@ -637,6 +676,7 @@ static const struct t_case cases[] = {
 	T_CASE(test_hdr_bad),
 	T_CASE(test_echo_mismatch),
 	T_CASE(test_not_answering),
+	T_CASE(test_probe),
 	T_CASE(test_bus_error),
 	T_CASE(test_init_bad),
 };

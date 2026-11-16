@@ -140,6 +140,7 @@ struct oa_tc6_status {
 	bool sync;	  /* the last footer had SYNC = 1 */
 	bool exst;	  /* a footer had EXST = 1: read STATUS0 */
 	bool hdrb;	  /* the chip saw a bad data header */
+	bool ftr_ok;	  /* the last footer was good: parity right, no HDRB */
 	unsigned int rca; /* the last footer's RCA, or 0 if unknown */
 	unsigned int txc; /* the last footer's TXC, or 0 if unknown */
 };
@@ -216,6 +217,15 @@ int oa_tc6_rmw(struct oa_tc6 *tc, uint32_t regid, uint32_t clear, uint32_t set);
 int oa_tc6_set_protected(struct oa_tc6 *tc, bool on);
 
 /*
+ * Reads OA_IDVER into *idver, to learn whether the chip answers at all.
+ * With protection on, a failed read is made once more without it, since
+ * a chip that reset itself has protection off (TC6 9.2.4.2); the core
+ * then stays unprotected. Meant for a chip that stopped answering and is
+ * configured from scratch once it answers again.
+ */
+int oa_tc6_probe(struct oa_tc6 *tc, uint32_t *idver);
+
+/*
  * Software reset (TC6 9.2.4): sets SWRESET, waits for STATUS0.RESETC and
  * clears it. The chip comes back with every register at its default,
  * SYNC = 0 and protection off. The core then treats the chip's buffers
@@ -239,6 +249,15 @@ int oa_tc6_pin_reset(struct oa_tc6 *tc, uint32_t assert_us);
  */
 int oa_tc6_tx_frame(struct oa_tc6 *tc, const uint8_t *buf, size_t len);
 bool oa_tc6_tx_pending(const struct oa_tc6 *tc);
+
+/*
+ * Drops the pending frame, without calling tx_done, and the frame being
+ * received, and forgets the last footer, so the next oa_tc6_service()
+ * starts with one chunk and sends no frame data before a fresh footer.
+ * For a caller that stops the data path or gives up on the chip. Returns
+ * whether a frame was pending; the caller counts it.
+ */
+bool oa_tc6_data_reset(struct oa_tc6 *tc);
 
 /*
  * Runs data transactions (TC6 7.3): always at least one chunk, which
