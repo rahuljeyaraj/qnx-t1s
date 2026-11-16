@@ -6,7 +6,7 @@
 /*
  * Chip layer for the Microchip LAN8650/1 10BASE-T1S MAC-PHY: reset and
  * identification, the configuration of Microchip's application note
- * AN1760, the MAC and its address filter, interrupt masks, the
+ * AN1760, the MAC and its address filter, PLCA, interrupt masks, the
  * extended status and the link state. It reaches the chip only through
  * the register functions of the TC6 core (oa_tc6.h).
  *
@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include "oa_tc6.h"
+#include "plca.h"
 
 #define LAN865X_MAC_LEN 6
 
@@ -35,22 +36,24 @@ struct lan865x_cfg {
 	uint8_t mac[LAN865X_MAC_LEN]; /* the chip has none of its own */
 	bool promisc;		      /* take every frame */
 	bool protect;		      /* protected control transactions */
+	struct lan865x_plca plca;
 };
 
 /* Extended status events, counted since lan865x_attach(). */
 struct lan865x_counters {
-	uint32_t txpe;	 /* transmit protocol error: a driver bug */
-	uint32_t txboe;	 /* transmit buffer overflow: frame lost */
-	uint32_t txbue;	 /* transmit buffer underflow */
-	uint32_t rxboe;	 /* receive buffer overflow: frames lost */
-	uint32_t lofe;	 /* loss of framing on SPI */
-	uint32_t hdre;	 /* header parity error seen by the chip */
-	uint32_t cdpe;	 /* protected control data damaged */
-	uint32_t txfcse; /* transmit FCS error */
-	uint32_t resets; /* the chip reset itself (RESETC) */
-	uint32_t fatal;	 /* internal error that needs a reset */
-	uint32_t uv18;	 /* 1.8 V under-voltage */
-	uint32_t ecc;	 /* SRAM ECC error */
+	uint32_t txpe;	  /* transmit protocol error: a driver bug */
+	uint32_t txboe;	  /* transmit buffer overflow: frame lost */
+	uint32_t txbue;	  /* transmit buffer underflow */
+	uint32_t rxboe;	  /* receive buffer overflow: frames lost */
+	uint32_t lofe;	  /* loss of framing on SPI */
+	uint32_t hdre;	  /* header parity error seen by the chip */
+	uint32_t cdpe;	  /* protected control data damaged */
+	uint32_t txfcse;  /* transmit FCS error */
+	uint32_t resets;  /* the chip reset itself (RESETC) */
+	uint32_t fatal;	  /* internal error that needs a reset */
+	uint32_t uv18;	  /* 1.8 V under-voltage */
+	uint32_t ecc;	  /* SRAM ECC error */
+	uint32_t plca_cd; /* collision detection switched for PLCA status */
 };
 
 /*
@@ -62,6 +65,7 @@ struct lan865x {
 	struct lan865x_cfg cfg;
 	uint32_t devid; /* DEVID as read at the last (re)initialisation */
 	bool enabled;	/* MAC transmit and receive on */
+	bool cd_on;	/* collision detection on (CDCTL0.CDEN) */
 	struct lan865x_counters cnt;
 };
 
@@ -95,6 +99,9 @@ int lan865x_set_mac(struct lan865x *sc, const uint8_t mac[LAN865X_MAC_LEN]);
 /* Promiscuous mode on or off: the MAC's copy-all-frames bit. */
 int lan865x_set_promisc(struct lan865x *sc, bool on);
 
+/* Changes the PLCA settings, and with them collision detection. */
+int lan865x_set_plca(struct lan865x *sc, const struct lan865x_plca *plca);
+
 /*
  * Handles a footer with EXST = 1 (TC6 7.7): reads OA_STATUS0 and
  * OA_STATUS1, clears what was set, and counts it. Sets *reinit when the
@@ -104,8 +111,11 @@ int lan865x_set_promisc(struct lan865x *sc, bool on);
 int lan865x_handle_exst(struct lan865x *sc, bool *reinit);
 
 /*
- * The link state, for a poll about once a second: up once the chip is
- * configured (OA_CONFIG0.SYNC), since 10BASE-T1S has no link pulses.
+ * The link state, for a poll about once a second. With PLCA on, the link
+ * is up while PLCA_STS.PST is set; as AN1760 asks, collision detection
+ * is switched off while PLCA runs and back on when the chip falls back
+ * to CSMA/CD. With PLCA off, the link is up once the chip is
+ * configured (OA_CONFIG0.SYNC): 10BASE-T1S has no link pulses.
  */
 int lan865x_link_up(struct lan865x *sc, bool *up);
 

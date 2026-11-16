@@ -1,49 +1,58 @@
 /*
  * SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
- *
+ * SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Ported from Zephyr drivers/ethernet/phy/phy_oa_tc14_plca.h (commit
+ * c4647e2491ff). Changed for QNX io-sock; see git history for details.
  */
 
-#ifndef ZEPHYR_DRIVERS_ETHERNET_PHY_OA_TC14_PLCA_H_
-#define ZEPHYR_DRIVERS_ETHERNET_PHY_OA_TC14_PLCA_H_
-
-/**
- * @brief      Write PHY PLCA configuration
+/*
+ * PLCA (physical layer collision avoidance, IEEE 802.3 clause 148) on
+ * the LAN8650/1, through the OPEN Alliance PLCA registers in MMS 4
+ * (LAN8650/1 data sheet DS60001734E, 11.5.57-11.5.62), and the collision
+ * detection that goes with it (11.5.51; AN1760, DS60001760G, "PLCA
+ * Configuration Process").
  *
- * This routine provides a generic interface to configure PHY PLCA settings.
- *
- * @param[in]  dev       PHY device structure
- * @param[in]  plca_cfg  Pointer to plca configuration structure
- *
- * @retval 0 If successful.
- * @retval -EIO If communication with PHY failed.
+ * For the chip layer: no locks, returns 0 or a positive errno value.
+ * Plain C99 with no OS headers.
  */
-int genphy_get_plca_cfg(const struct device *dev, struct phy_plca_cfg *plca_cfg);
 
-/**
- * @brief      Read PHY PLCA configuration
- *
- * This routine provides a generic interface to get PHY PLCA settings.
- *
- * @param[in]  dev       PHY device structure
- * @param      plca_cfg  Pointer to plca configuration structure
- *
- * @retval 0 If successful.
- * @retval -EIO If communication with PHY failed.
+#ifndef PLCA_H
+#define PLCA_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "oa_tc6.h"
+
+/* PLCA settings, as in the PLCA registers. */
+struct lan865x_plca {
+	uint8_t id;    /* 0 coordinator, 1..254 follower, 255 PLCA off */
+	uint8_t count; /* nodes on the segment; used by the coordinator */
+	uint8_t burst; /* extra frames per transmit opportunity */
+	uint8_t btmr;  /* burst timer, in units of 100 ns */
+	uint8_t totmr; /* transmit opportunity timer, in units of 100 ns */
+};
+
+/*
+ * Sets PLCA up as plca says, or turns it off for CSMA/CD, and collision
+ * detection with it: off while PLCA runs, on without PLCA. EINVAL for a
+ * coordinator with a count of 0; plca is not checked otherwise.
  */
-int genphy_set_plca_cfg(const struct device *dev, struct phy_plca_cfg *plca_cfg);
+int lan865x_plca_config(struct oa_tc6 *tc, const struct lan865x_plca *plca);
 
-/**
- * @brief      Read PHY PLCA status
- *
- * This routine provides a generic interface to get PHY PLCA status.
- *
- * @param[in]  dev          PHY device structure
- * @param      plca_status  Pointer to plca status
- *
- * @retval 0 If successful.
- * @retval -EIO If communication with PHY failed.
+/*
+ * Reads the PLCA settings back, and the register map version (BCD).
+ * ENODEV if the chip does not have the OPEN Alliance register map.
  */
-int genphy_get_plca_sts(const struct device *dev, bool *plca_status);
+int lan865x_plca_get(struct oa_tc6 *tc, struct lan865x_plca *plca,
+    unsigned int *version);
 
-#endif /* ZEPHYR_DRIVERS_ETHERNET_PHY_OA_TC14_PLCA_H_ */
+/* PLCA_STS.PST: true while BEACONs are seen regularly. */
+int lan865x_plca_status(struct oa_tc6 *tc, bool *active);
+
+/* Collision detection (CDCTL0.CDEN) on or off, read-modify-write. */
+int lan865x_cd_enable(struct oa_tc6 *tc, bool on);
+
+#endif /* PLCA_H */

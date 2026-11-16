@@ -1,147 +1,138 @@
 /*
- * Copyright (c) 2024 Microchip Technology Inc.
- *
+ * SPDX-FileCopyrightText: 2024 Microchip Technology Inc.
+ * SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Ported from Zephyr drivers/ethernet/phy/phy_oa_tc14_plca.c (commit
+ * c4647e2491ff). Changed for QNX io-sock; see git history for details.
  */
 
-#include <zephyr/net/mdio.h>
-#include <zephyr/net/phy.h>
+/*
+ * PLCA set-up; see plca.h. "DS" is the LAN8650/1 data sheet,
+ * DS60001734E; "AN1760" the LAN8650/1 Configuration Application Note,
+ * DS60001760G (revision F).
+ */
+
 #include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
 
-#include "phy_oa_tc14_plca.h"
+#include "lan865x_reg.h"
+#include "oa_tc6.h"
+#include "plca.h"
 
-/* Open Alliance TC14 (10BASE-T1S) PLCA registers */
-#define MDIO_OATC14_PLCA_IDVER  0xca00 /* PLCA ID and version */
-#define MDIO_OATC14_PLCA_CTRL0  0xca01 /* PLCA Control register 0 */
-#define MDIO_OATC14_PLCA_CTRL1  0xca02 /* PLCA Control register 1 */
-#define MDIO_OATC14_PLCA_STATUS 0xca03 /* PLCA Status register */
-#define MDIO_OATC14_PLCA_TOTMR  0xca04 /* PLCA TO Timer register */
-#define MDIO_OATC14_PLCA_BURST  0xca05 /* PLCA BURST mode register */
-
-/* Open Alliance TC14 PLCA IDVER register */
-#define MDIO_OATC14_PLCA_IDM GENMASK(15, 8) /* PLCA MAP ID */
-#define MDIO_OATC14_PLCA_VER GENMASK(7, 0)  /* PLCA MAP version */
-
-/* Open Alliance TC14 PLCA CTRL0 register */
-#define MDIO_OATC14_PLCA_EN  BIT(15) /* PLCA enable */
-#define MDIO_OATC14_PLCA_RST BIT(14) /* PLCA reset */
-
-/* Open Alliance TC14 PLCA CTRL1 register */
-#define MDIO_OATC14_PLCA_NCNT GENMASK(15, 8) /* PLCA node count */
-#define MDIO_OATC14_PLCA_ID   GENMASK(7, 0)  /* PLCA local node ID */
-
-/* Open Alliance TC14 PLCA STATUS register */
-#define MDIO_OATC14_PLCA_PST BIT(15) /* PLCA status indication */
-
-/* Open Alliance TC14 PLCA TOTMR register */
-#define MDIO_OATC14_PLCA_TOT GENMASK(7, 0)
-
-/* Open Alliance TC14 PLCA BURST register */
-#define MDIO_OATC14_PLCA_MAXBC GENMASK(15, 8)
-#define MDIO_OATC14_PLCA_BTMR  GENMASK(7, 0)
-
-/* Version Identifiers */
-#define OATC14_IDM 0x0a00
-
-int genphy_set_plca_cfg(const struct device *dev, struct phy_plca_cfg *plca_cfg)
+/*
+ * AN1760 Table 3 and Table 4. To turn PLCA on, the node ID (with the
+ * node count on the coordinator) goes into PLCA_CTRL1, then PLCA_CTRL0.EN
+ * is set, then collision detection is turned off: with PLCA no physical
+ * collisions happen, and noise could be taken for one (DS 11.5.51). To
+ * turn it off, collision detection comes back first, then EN is cleared.
+ *
+ * PLCA is turned off before its settings change, so that it never runs
+ * on half of them; the burst and transmit opportunity timers, which
+ * AN1760 leaves at their defaults, are written while it is off. A
+ * follower writes only its ID: followers ignore the node count (DS
+ * 11.5.59), and AN1760 writes 0 there.
+ */
+int
+lan865x_plca_config(struct oa_tc6 *tc, const struct lan865x_plca *plca)
 {
-	uint16_t val;
-	int ret;
+	uint32_t ctrl1;
+	int error;
 
-	/* Disable plca before doing the configuration */
-	ret = phy_write_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_CTRL0, 0x0);
-	if (ret) {
-		return ret;
+	if (plca->id == LAN865X_PLCA_ID_OFF) {
+		error = lan865x_cd_enable(tc, true);
+		if (error != 0)
+			return (error);
+		return (oa_tc6_write(tc, LAN865X_PLCA_CTRL0, 0));
 	}
+	if (plca->id == LAN865X_PLCA_ID_COORDINATOR && plca->count == 0)
+		return (EINVAL);
 
-	if (!plca_cfg->enable) {
-		/* As the PLCA is disabled above, just return */
-		return 0;
-	}
-
-	val = (plca_cfg->node_count << 8) | plca_cfg->node_id;
-	ret = phy_write_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_CTRL1, val);
-	if (ret) {
-		return ret;
-	}
-
-	val = (plca_cfg->burst_count << 8) | plca_cfg->burst_timer;
-	ret = phy_write_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_BURST, val);
-	if (ret) {
-		return ret;
-	}
-
-	ret = phy_write_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_TOTMR,
-			    plca_cfg->to_timer);
-	if (ret) {
-		return ret;
-	}
-
-	/* Enable plca after doing all the configuration */
-	return phy_write_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_CTRL0,
-			     MDIO_OATC14_PLCA_EN);
+	if (plca->id == LAN865X_PLCA_ID_COORDINATOR)
+		ctrl1 = OA_TC6_PUT(plca->count, LAN865X_PLCA_CTRL1_NCNT);
+	else
+		ctrl1 = OA_TC6_PUT(plca->id, LAN865X_PLCA_CTRL1_ID);
+	error = oa_tc6_write(tc, LAN865X_PLCA_CTRL0, 0);
+	if (error == 0)
+		error = oa_tc6_write(tc, LAN865X_PLCA_CTRL1, ctrl1);
+	if (error == 0)
+		error = oa_tc6_write(tc, LAN865X_PLCA_BURST,
+		    OA_TC6_PUT(plca->burst, LAN865X_PLCA_BURST_MAXBC) |
+			OA_TC6_PUT(plca->btmr, LAN865X_PLCA_BURST_BTMR));
+	if (error == 0)
+		error = oa_tc6_write(tc, LAN865X_PLCA_TOTMR,
+		    OA_TC6_PUT(plca->totmr, LAN865X_PLCA_TOTMR_TOT));
+	if (error == 0)
+		error = oa_tc6_write(tc, LAN865X_PLCA_CTRL0,
+		    LAN865X_PLCA_CTRL0_EN);
+	if (error != 0)
+		return (error);
+	return (lan865x_cd_enable(tc, false));
 }
 
-int genphy_get_plca_cfg(const struct device *dev, struct phy_plca_cfg *plca_cfg)
+/* MIDVER.IDM tells the OPEN Alliance register map from others (DS 11.5.57). */
+int
+lan865x_plca_get(struct oa_tc6 *tc, struct lan865x_plca *plca,
+    unsigned int *version)
 {
-	uint16_t val;
-	int ret;
+	uint32_t v;
+	int error;
 
-	ret = phy_read_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_IDVER, &val);
-	if (ret) {
-		return ret;
+	error = oa_tc6_read(tc, LAN865X_MIDVER, &v);
+	if (error != 0)
+		return (error);
+	if (OA_TC6_GET(v, LAN865X_MIDVER_IDM) != LAN865X_MIDVER_IDM_OA)
+		return (ENODEV);
+	*version = OA_TC6_GET(v, LAN865X_MIDVER_VER);
+
+	error = oa_tc6_read(tc, LAN865X_PLCA_CTRL0, &v);
+	if (error != 0)
+		return (error);
+	if ((v & LAN865X_PLCA_CTRL0_EN) == 0) {
+		plca->id = LAN865X_PLCA_ID_OFF;
+		plca->count = 0;
+	} else {
+		error = oa_tc6_read(tc, LAN865X_PLCA_CTRL1, &v);
+		if (error != 0)
+			return (error);
+		plca->id = (uint8_t)OA_TC6_GET(v, LAN865X_PLCA_CTRL1_ID);
+		plca->count = (uint8_t)OA_TC6_GET(v, LAN865X_PLCA_CTRL1_NCNT);
 	}
 
-	if ((val & MDIO_OATC14_PLCA_IDM) != OATC14_IDM) {
-		return -ENODEV;
-	}
+	error = oa_tc6_read(tc, LAN865X_PLCA_BURST, &v);
+	if (error != 0)
+		return (error);
+	plca->burst = (uint8_t)OA_TC6_GET(v, LAN865X_PLCA_BURST_MAXBC);
+	plca->btmr = (uint8_t)OA_TC6_GET(v, LAN865X_PLCA_BURST_BTMR);
 
-	plca_cfg->version = ret & ~MDIO_OATC14_PLCA_IDM;
-
-	ret = phy_read_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_CTRL0, &val);
-	if (ret) {
-		return ret;
-	}
-
-	plca_cfg->enable = !!(val & MDIO_OATC14_PLCA_EN);
-
-	ret = phy_read_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_CTRL1, &val);
-	if (ret) {
-		return ret;
-	}
-
-	plca_cfg->node_id = val & MDIO_OATC14_PLCA_ID;
-	plca_cfg->node_count = (val & MDIO_OATC14_PLCA_NCNT) >> 8;
-
-	ret = phy_read_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_BURST, &val);
-	if (ret) {
-		return ret;
-	}
-
-	plca_cfg->burst_timer = val & MDIO_OATC14_PLCA_BTMR;
-	plca_cfg->burst_count = (val & MDIO_OATC14_PLCA_MAXBC) >> 8;
-
-	ret = phy_read_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_TOTMR, &val);
-	if (ret) {
-		return ret;
-	}
-
-	plca_cfg->to_timer = val & MDIO_OATC14_PLCA_TOT;
-
-	return 0;
+	error = oa_tc6_read(tc, LAN865X_PLCA_TOTMR, &v);
+	if (error != 0)
+		return (error);
+	plca->totmr = (uint8_t)OA_TC6_GET(v, LAN865X_PLCA_TOTMR_TOT);
+	return (0);
 }
 
-int genphy_get_plca_sts(const struct device *dev, bool *plca_sts)
+int
+lan865x_plca_status(struct oa_tc6 *tc, bool *active)
 {
-	uint16_t val;
-	int ret;
+	uint32_t v;
+	int error;
 
-	ret = phy_read_c45(dev, MDIO_MMD_VENDOR_SPECIFIC2, MDIO_OATC14_PLCA_STATUS, &val);
-	if (ret) {
-		return ret;
-	}
+	error = oa_tc6_read(tc, LAN865X_PLCA_STS, &v);
+	if (error != 0)
+		return (error);
+	*active = (v & LAN865X_PLCA_STS_PST) != 0;
+	return (0);
+}
 
-	*plca_sts = !!(val & MDIO_OATC14_PLCA_PST);
-
-	return 0;
+/*
+ * The data sheet asks for a read-modify-write of CDCTL0, which keeps
+ * its other bits (DS 11.5.51; AN1760 Tables 3 and 4).
+ */
+int
+lan865x_cd_enable(struct oa_tc6 *tc, bool on)
+{
+	return (oa_tc6_rmw(tc, LAN865X_CDCTL0, LAN865X_CDCTL0_CDEN,
+	    on ? LAN865X_CDCTL0_CDEN : 0));
 }

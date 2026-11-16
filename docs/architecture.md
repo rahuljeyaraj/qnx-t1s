@@ -14,7 +14,7 @@ know they are running inside QNX.
    |
  io-sock glue          src/if_lan865x.c           io-sock headers only
    |
- chip layer            LAN8650/1 set-up           plain C99
+ chip layer            src/lan865x.c              plain C99
    |
  TC6 protocol core     src/oa_tc6.c               plain C99
    |
@@ -34,10 +34,17 @@ include QNX OS headers, because the io-sock headers redefine parts of the
 C library. In this version it creates the interface but does not use the
 layers below yet.
 
-**Chip layer.** Everything specific to the Microchip LAN8650/1: reset,
-identification, the configuration from Microchip's application note
-AN1760, the MAC address filter and PLCA. It uses only the core's register
-functions. It is not in the tree yet.
+**Chip layer** (`src/lan865x.c`, `src/lan865x.h`, `src/lan865x_an1760.c`,
+`src/plca.c`, `src/plca.h`). Everything specific to the Microchip
+LAN8650/1: a reset through the RESET_N pin, identification by the DEVID
+register (silicon B0 and B1), the configuration from Microchip's
+application note AN1760, the MAC with its station address and
+multicast hash, PLCA as coordinator or follower with collision detection
+switched to match, the interrupt masks, the extended status and the link
+state. The same sequence runs again when the chip has reset itself, with
+the settings changed since. It uses only the core's register functions,
+and like the core it never logs. Its registers are in
+`src/lan865x_reg.h`. The glue does not use it yet.
 
 **TC6 protocol core** (`src/oa_tc6.c`, `src/oa_tc6.h`). The OPEN Alliance
 10BASE-T1x MAC-PHY Serial Interface (TC6): building and checking the
@@ -98,6 +105,9 @@ undefined-behaviour sanitizers. See [build.md](build.md).
 | Files | Origin |
 |---|---|
 | `src/oa_tc6.c`, `src/oa_tc6.h` | Ported from Apache NuttX `drivers/net/oa_tc6/oa_tc6.c` and `oa_tc6.h`, commit `10334173310f4375fff4831c039d641dfb27b167`, Apache-2.0 |
+| `src/lan865x.c`, `src/lan865x_reg.h` | Ported from Apache NuttX `drivers/net/oa_tc6/oa_tc6_lan865x.c` and `oa_tc6_lan865x.h`, same commit, Apache-2.0 |
+| `src/lan865x_an1760.c` | Ported from Zephyr `drivers/ethernet/phy/phy_microchip_t1s.c`, commit `c4647e2491ff956f312fe6935ef3fe98623a12eb`, Apache-2.0 (Microchip Technology Inc.) |
+| `src/plca.c`, `src/plca.h` | Ported from Zephyr `drivers/ethernet/phy/phy_oa_tc14_plca.c` and `phy_oa_tc14_plca.h`, same commit, Apache-2.0 |
 | All other files | Written for this project, Apache-2.0 |
 
 Ported code arrives in two commits: the upstream files unchanged

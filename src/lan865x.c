@@ -38,6 +38,7 @@
 #include "lan865x.h"
 #include "lan865x_reg.h"
 #include "oa_tc6.h"
+#include "plca.h"
 
 /* RESET_N is held low for at least 5 us (DS 9.6.3, Table 9-8); twice that. */
 #define LAN865X_RESET_ASSERT_US 10
@@ -63,8 +64,9 @@
  * and receive paths can report raises EXST, so it is counted and the
  * frames lost with it are accounted for. Masked: the timestamp captures
  * and the transmit FCS check, which are not used; the PHY interrupt,
- * whose sources this layer does not use; and the control data
- * protection error unless protection is on. RESETC cannot be masked.
+ * since the PLCA status it would report is polled (lan865x_link_up(),
+ * which AN1760 allows); and the control data protection error unless
+ * protection is on. RESETC cannot be masked.
  */
 #define LAN865X_IMASK0                                                         \
 	(OA_TC6_IMASK0_CDPEM | OA_TC6_IMASK0_TXFCSEM | OA_TC6_IMASK0_TTSCACM | \
@@ -99,6 +101,13 @@
 
 /* The station address lives in specific address slot 1 (DS 6.5.1.2). */
 #define LAN865X_MAC_SLOT 1
+
+/* DS 11.5.59: a coordinator needs a node count of 1 to 255. */
+static bool
+lan865x_plca_ok(const struct lan865x_plca *plca)
+{
+	return (plca->id != LAN865X_PLCA_ID_COORDINATOR || plca->count != 0);
+}
 
 /*
  * Only a chip AN1760 has a configuration for is used: a LAN8650 or
@@ -215,8 +224,11 @@ lan865x_reinit(struct lan865x *sc)
 	error = lan865x_an1760(tc);
 	if (error == 0)
 		error = lan865x_mac_setup(sc);
+	if (error == 0)
+		error = lan865x_plca_config(tc, &sc->cfg.plca);
 	if (error != 0)
 		return (error);
+	sc->cd_on = sc->cfg.plca.id == LAN865X_PLCA_ID_OFF;
 
 	error = oa_tc6_write(tc, OA_TC6_IMASK0,
 	    LAN865X_IMASK0 & ~(sc->cfg.protect ? OA_TC6_IMASK0_CDPEM : 0));
@@ -235,7 +247,8 @@ int
 lan865x_attach(struct lan865x *sc, struct oa_tc6 *tc,
     const struct lan865x_cfg *cfg)
 {
-	if (sc == NULL || tc == NULL || cfg == NULL)
+	if (sc == NULL || tc == NULL || cfg == NULL ||
+	    !lan865x_plca_ok(&cfg->plca))
 		return (EINVAL);
 	memset(sc, 0, sizeof(*sc));
 	sc->tc = tc;
@@ -287,6 +300,21 @@ lan865x_set_promisc(struct lan865x *sc, bool on)
 	return (error);
 }
 
+int
+lan865x_set_plca(struct lan865x *sc, const struct lan865x_plca *plca)
+{
+	int error;
+
+	if (!lan865x_plca_ok(plca))
+		return (EINVAL);
+	error = lan865x_plca_config(sc->tc, plca);
+	if (error != 0)
+		return (error);
+	sc->cfg.plca = *plca;
+	sc->cd_on = plca->id == LAN865X_PLCA_ID_OFF;
+	return (0);
+}
+
 /*
  * OA_STATUS0 and OA_STATUS1 are read together and written back with the
  * bits that were set, which clears exactly those (W1C, DS 11.1.6, 11.1.7);
@@ -328,17 +356,36 @@ lan865x_handle_exst(struct lan865x *sc, bool *reinit)
 	return (0);
 }
 
-/* 10BASE-T1S has no link pulses: a configured chip is all there is. */
+/*
+ * AN1760, "Managing Collision Detection": a node that stops seeing
+ * BEACONs falls back to CSMA/CD and needs collision detection again; it
+ * goes off again once PLCA runs (PLCA_STS.PST, DS 11.5.60).
+ */
 int
 lan865x_link_up(struct lan865x *sc, bool *up)
 {
 	uint32_t v;
+	bool active;
 	int error;
 
-	error = oa_tc6_read(sc->tc, OA_TC6_CONFIG0, &v);
+	if (sc->cfg.plca.id == LAN865X_PLCA_ID_OFF) {
+		error = oa_tc6_read(sc->tc, OA_TC6_CONFIG0, &v);
+		if (error != 0)
+			return (error);
+		*up = (v & OA_TC6_CONFIG0_SYNC) != 0;
+		return (0);
+	}
+	error = lan865x_plca_status(sc->tc, &active);
 	if (error != 0)
 		return (error);
-	*up = (v & OA_TC6_CONFIG0_SYNC) != 0;
+	if (sc->cd_on == active) {
+		error = lan865x_cd_enable(sc->tc, !active);
+		if (error != 0)
+			return (error);
+		sc->cd_on = !active;
+		sc->cnt.plca_cd++;
+	}
+	*up = active;
 	return (0);
 }
 

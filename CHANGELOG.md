@@ -34,5 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with transmit credits and the FCS of received frames checked. Tested
   on the host against the simulator, including two simulated nodes
   exchanging frames. The driver does not use it yet.
+- LAN8650/1 chip layer: reset through RESET_N, identification of
+  silicon B0 and B1, the AN1760 configuration, the MAC address filter,
+  PLCA coordinator or follower with collision detection, interrupt
+  masks, extended status and link state. Tested on the host against the
+  simulator, register write by register write. The driver does not use
+  it yet.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main
