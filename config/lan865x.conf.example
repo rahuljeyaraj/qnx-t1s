@@ -8,11 +8,8 @@
 #
 # Format, set by io-sock: one name="value" per line with no spaces, and
 # comment lines starting with '#'. Each setting below shows its default;
-# leave out any line to keep the default.
-#
-# This version of the driver has no chip access yet. Only
-# hw.lan865x.mac and hw.lan865x.verbose have an effect; the other
-# settings are read and shown with verbose="1".
+# leave out any line to keep the default. Settings are read when the
+# driver loads.
 
 # io-spi device the chip is on (SPI0, chip select CE1 on the Raspberry Pi 4).
 hw.lan865x.spi="/dev/io-spi/spi0/dev1"

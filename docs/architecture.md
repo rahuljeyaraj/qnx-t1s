@@ -28,11 +28,19 @@ know they are running inside QNX.
 ## Layers
 
 **io-sock glue** (`src/if_lan865x.c`). The module that io-sock loads. It
-reads the settings, creates the `lan865x0` interface and connects it to
-the layers below. It is built with the io-sock driver headers and may not
-include QNX OS headers, because the io-sock headers redefine parts of the
-C library. In this version it creates the interface but does not use the
-layers below yet.
+reads the settings, finds and configures the chip, creates the
+`lan865x0` interface and connects it to the layers below. If the chip
+does not answer, the load fails with a log line and io-sock carries on
+without the interface. One worker thread owns the chip: it sleeps until
+IRQ_N falls, a frame is queued, an interface setting changes, the
+1-second tick comes or the module is unloaded, then moves data chunks
+until the chip has nothing more to report, and hands received frames to
+the stack after releasing its lock. One lock covers the core and the
+chip layer, held across SPI transfers by the worker and by interface
+requests such as `ifconfig`; a second, small lock covers the transmit
+queue, so sending a frame never waits for SPI. The glue is built with
+the io-sock driver headers and may not include QNX OS headers, because
+the io-sock headers redefine parts of the C library.
 
 **Chip layer** (`src/lan865x.c`, `src/lan865x.h`, `src/lan865x_an1760.c`,
 `src/plca.c`, `src/plca.h`). Everything specific to the Microchip
@@ -44,7 +52,7 @@ switched to match, the interrupt masks, the extended status and the link
 state. The same sequence runs again when the chip has reset itself, with
 the settings changed since. It uses only the core's register functions,
 and like the core it never logs. Its registers are in
-`src/lan865x_reg.h`. The glue does not use it yet.
+`src/lan865x_reg.h`.
 
 **TC6 protocol core** (`src/oa_tc6.c`, `src/oa_tc6.h`). The OPEN Alliance
 10BASE-T1x MAC-PHY Serial Interface (TC6): building and checking the
@@ -69,13 +77,13 @@ select held low for its whole length, a delay, and the reset pin.
 **QNX platform layer** (`src/lan865x_qnx.c`, `src/lan865x_qnx.h`). The
 bus operations on real hardware: SPI transfers through io-spi, and the
 RESET_N and IRQ_N pins through QNX's rpi_gpio resource manager. It also
-provides what the driver's worker thread will wait on: the falling edge
+provides what the driver's worker thread waits on: the falling edge
 of IRQ_N, a kick from another thread, a periodic tick and a stop request,
 all arriving as pulses on one private channel. It sets the SPI mode and
 clock on every open and reads them back, because the system's `spi.conf`
 may configure the device for another chip. It is the only driver code
 that includes QNX OS headers; its own header uses no QNX types, so the
-glue can include it. The glue does not use it yet.
+glue can include it.
 
 **Simulator** (`sim/macphy_sim.c`, `sim/macphy_sim.h`). A software
 LAN8650/1 behind the same bus operations, used by the host tests. It

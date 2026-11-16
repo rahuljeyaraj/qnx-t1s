@@ -6,21 +6,41 @@
 /*
  * io-sock glue for the Microchip LAN8650/1 10BASE-T1S MAC-PHY.
  *
- * Loading the module creates one Ethernet interface, lan865x0; unloading
- * removes it. Settings are io-sock tunables (hw.lan865x.*) from the file
- * given to io-sock with -o config=; config/lan865x.conf.example lists them.
+ * Loading the module finds the chip, configures it and creates one
+ * Ethernet interface, lan865x0; unloading removes it. Settings are
+ * io-sock tunables (hw.lan865x.*) from the file given to io-sock with
+ * -o config=; config/lan865x.conf.example lists them.
  *
- * This build has no chip access: the interface exists but never runs, and
- * any frame handed to it is dropped and counted as an output error.
+ * One worker thread owns the chip. It sleeps until IRQ_N falls, another
+ * thread kicks it (a frame to send, an interface change), the 1-second
+ * tick comes or detach stops it. Then it moves data chunks until the
+ * chip has nothing more to say, and hands the received frames to the
+ * stack after letting go of the lock.
+ *
+ * Locking: sc_mtx covers the TC6 core, the chip layer and the state
+ * below it; the worker and the ioctl paths take it and may hold it
+ * across SPI transfers, which can block. sc_txq_mtx covers only the
+ * transmit queue, so if_transmit never waits for SPI. Lock order:
+ * sc_mtx, then sc_txq_mtx. Neither is held when calling into the stack
+ * (if_input, if_link_state_change).
  *
  * Built with the io-sock (FreeBSD kernel) headers. QNX OS headers must not
  * be included here: the io-sock headers redefine malloc() and friends.
+ * The QNX calls are in lan865x_qnx.c.
+ *
+ * The layers below are built with the QNX headers, and many QNX errno
+ * values differ from io-sock's (EAGAIN is 11 in QNX and 35 in io-sock,
+ * ETIMEDOUT 260 and 60). This file compares their errors only with
+ * values both share (EINVAL, EIO, ENXIO, ENODEV, EBUSY), logs them as
+ * the QNX numbers they are, and never passes them on to io-sock.
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
 #include <sys/kernel.h>
+#include <sys/kthread.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
 /* An inline function in the SDP's sys/mbuf.h fails -Wsign-compare. */
 #pragma GCC diagnostic push
@@ -28,18 +48,48 @@
 #include <sys/mbuf.h>
 #pragma GCC diagnostic pop
 #include <sys/module.h>
+/* Inline functions in the SDP's sys/mutex.h fail -Wunused-parameter. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include <sys/mutex.h>
+#pragma GCC diagnostic pop
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 
+#include <net/bpf.h>
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <net/if_media.h>
 #include <net/if_types.h>
 #include <net/if_var.h>
 
 #include <qnx/qnx_modload.h>
 
+#include "lan865x.h"
+#include "lan865x_qnx.h"
+#include "lan865x_reg.h"
+#include "oa_tc6.h"
 #include "version.h"
+
+/* Frames if_transmit may queue for the worker. */
+#define LAN865X_TXQ_LEN 64
+/* Frames the worker may collect for if_input in one pass. */
+#define LAN865X_RXQ_LEN 256
+/*
+ * oa_tc6_service() calls per pass before the worker lets the ioctl paths
+ * in; it kicks itself to carry on.
+ */
+#define LAN865X_SERVICE_MAX 32
+/* The tick: link poll, retry of a failed configuration, lost edges. */
+#define LAN865X_TICK_MS 1000
+/* Error lines per second, at most. */
+#define LAN865X_ERR_PPS 5
+/* The fastest SPI clock the chip takes (data sheet 9.6.4, Table 9-9). */
+#define LAN865X_SPI_HZ_MAX 25000000
+/* 10BASE-T1S is not in <net/if_media.h>; this is the nearest word. */
+#define LAN865X_MEDIA (IFM_ETHER | IFM_10_T | IFM_HDX)
 
 /* io-sock refuses a driver without this symbol or with the wrong version. */
 __exported struct _iosock_module_version iosock_module_version =
@@ -59,6 +109,52 @@ static SYSCTL_NODE(_hw, OID_AUTO, lan865x, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
     "LAN865x 10BASE-T1S MAC-PHY driver");
 SYSCTL_CONST_STRING(_hw_lan865x, OID_AUTO, version, CTLFLAG_RD, LAN865X_VERSION,
     "Driver version");
+
+/*
+ * The counters of the TC6 core and the chip layer, as hw.lan865x.stats.*.
+ * The worker copies them here at the end of every pass, so reading them
+ * never waits for SPI. They keep their last values after detach.
+ */
+static struct {
+	struct oa_tc6_counters tc;
+	struct lan865x_counters chip;
+} lan865x_stats;
+
+static SYSCTL_NODE(_hw_lan865x, OID_AUTO, stats, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "Protocol and chip counters");
+
+#define LAN865X_STAT(part, name, descr)                           \
+	SYSCTL_U32(_hw_lan865x_stats, OID_AUTO, name, CTLFLAG_RD, \
+	    &lan865x_stats.part.name, 0, descr)
+
+LAN865X_STAT(tc, bus_errors, "SPI transfers that failed");
+LAN865X_STAT(tc, ctrl_hdr_bad, "Control headers the chip saw as damaged");
+LAN865X_STAT(tc, ctrl_echo_err, "Control echoes that did not match");
+LAN865X_STAT(tc, ctrl_prot_err, "Protected reads with a wrong complement");
+LAN865X_STAT(tc, ftr_parity, "Data footers with a parity error");
+LAN865X_STAT(tc, data_hdr_bad, "Data headers the chip saw as damaged");
+LAN865X_STAT(tc, data_unsynced, "Data footers with SYNC clear");
+LAN865X_STAT(tc, tx_frames, "Frames the chip took");
+LAN865X_STAT(tc, tx_restarts, "Frames sent again from their start");
+LAN865X_STAT(tc, tx_dropped, "Frames given up after restarts");
+LAN865X_STAT(tc, rx_frames, "Frames received");
+LAN865X_STAT(tc, rx_incomplete, "Frames lost before their end");
+LAN865X_STAT(tc, rx_fd, "Frames the chip marked to drop");
+LAN865X_STAT(tc, rx_len_err, "Frames too short or too long");
+LAN865X_STAT(tc, rx_fcs_err, "Frames damaged on SPI (FCS)");
+LAN865X_STAT(chip, txpe, "Transmit protocol errors");
+LAN865X_STAT(chip, txboe, "Transmit buffer overflows");
+LAN865X_STAT(chip, txbue, "Transmit buffer underflows");
+LAN865X_STAT(chip, rxboe, "Receive buffer overflows");
+LAN865X_STAT(chip, lofe, "Losses of framing on SPI");
+LAN865X_STAT(chip, hdre, "Header errors the chip reported");
+LAN865X_STAT(chip, cdpe, "Protected control data errors");
+LAN865X_STAT(chip, txfcse, "Transmit FCS errors");
+LAN865X_STAT(chip, resets, "Resets the chip reported");
+LAN865X_STAT(chip, fatal, "Internal errors that needed a reset");
+LAN865X_STAT(chip, uv18, "1.8 V under-voltage events");
+LAN865X_STAT(chip, ecc, "Memory ECC errors");
+LAN865X_STAT(chip, plca_cd, "Collision detection switched for PLCA");
 
 /* Settings, one per hw.lan865x.<name> tunable. */
 struct lan865x_conf {
@@ -99,13 +195,59 @@ static const struct lan865x_conf lan865x_conf_default = {
 	.verbose = 0,
 };
 
+/* Interface states (the rest of the state machine comes with recovery). */
+enum lan865x_state {
+	LAN865X_DOWN, /* chip configured, MAC off */
+	LAN865X_UP,   /* MAC on, frames move */
+};
+
 struct lan865x_softc {
 	if_t sc_ifp;
 	struct lan865x_conf sc_conf;
+	struct ifmedia sc_media;
+
+	struct mtx sc_mtx;
+	struct lan865x_qnx *sc_q;
+	struct thread *sc_td; /* the worker */
+	const struct oa_tc6_bus_ops *sc_bus;
+	void *sc_bus_arg;
+	struct oa_tc6 sc_tc;
+	struct lan865x sc_chip;
+
+	/* Under sc_mtx. */
+	enum lan865x_state sc_state;
+	bool sc_reinit;	 /* the chip must be configured again */
+	bool sc_link;	 /* link state to report */
+	bool sc_promisc; /* what the chip is set to */
+	uint8_t sc_mac[ETHER_ADDR_LEN];
+	int sc_if_flags;  /* interface flags at the last SIOCSIFFLAGS */
+	size_t sc_tx_len; /* the frame in the core: bytes */
+	bool sc_tx_mcast; /* and whether it is multicast */
+	struct timeval sc_err_last;
+	int sc_err_pps;
+	/* Counter values already added to the interface counters. */
+	uint32_t sc_ierr_seen;
+	uint32_t sc_oerr_seen;
+	uint8_t sc_txbuf[OA_TC6_TX_FRAME_MAX];
+
+	/* Written by the worker only. */
+	bool sc_link_reported;
+	struct mbufq sc_rxq; /* frames for if_input */
+
+	struct mtx sc_txq_mtx;
+	struct mbufq sc_txq; /* under sc_txq_mtx */
 };
 
 /* One chip per io-sock instance. */
 static struct lan865x_softc *lan865x_sc;
+
+static void lan865x_rx_frame(void *arg, const uint8_t *buf, size_t len);
+static void lan865x_tx_done(void *arg, int error);
+
+static const struct oa_tc6_frame_ops lan865x_frame_ops = {
+	.rx_frame = lan865x_rx_frame,
+	.tx_done = lan865x_tx_done,
+};
 
 /* Returns the value of hex digit c, or -1. */
 static int
@@ -118,6 +260,13 @@ lan865x_hexval(char c)
 	if (c >= 'A' && c <= 'F')
 		return (c - 'A' + 10);
 	return (-1);
+}
+
+/* A MAC address the chip may use as its own: not zero, not a group. */
+static bool
+lan865x_mac_ok(const uint8_t mac[ETHER_ADDR_LEN])
+{
+	return (!ETHER_IS_MULTICAST(mac) && !ETHER_IS_ZERO(mac));
 }
 
 /*
@@ -144,9 +293,20 @@ lan865x_parse_mac(const char *s, uint8_t mac[ETHER_ADDR_LEN])
 	}
 	if (*s != '\0')
 		return (EINVAL);
-	if (ETHER_IS_MULTICAST(mac) || ETHER_IS_ZERO(mac))
+	if (!lan865x_mac_ok(mac))
 		return (EINVAL);
 	return (0);
+}
+
+/* EINVAL with a log line unless min <= val <= max. */
+static int
+lan865x_check_range(const char *name, int val, int min, int max)
+{
+	if (val >= min && val <= max)
+		return (0);
+	printf("lan865x: hw.lan865x.%s=\"%d\" is out of range (%d to %d)\n",
+	    name, val, min, max);
+	return (EINVAL);
 }
 
 /*
@@ -159,6 +319,7 @@ lan865x_read_conf(struct lan865x_conf *conf)
 	/* Longer than a valid address, so a long value fails to parse. */
 	char mac[32];
 	const uint8_t *m;
+	int error;
 
 	*conf = lan865x_conf_default;
 	TUNABLE_STR_FETCH("hw.lan865x.spi", conf->spi, sizeof(conf->spi));
@@ -174,6 +335,25 @@ lan865x_read_conf(struct lan865x_conf *conf)
 	TUNABLE_STR_FETCH("hw.lan865x.backend", conf->backend,
 	    sizeof(conf->backend));
 	TUNABLE_INT_FETCH("hw.lan865x.verbose", &conf->verbose);
+
+	/* The PLCA registers hold 8-bit fields (data sheet 11.5.59-62). */
+	error = lan865x_check_range("spi_hz", conf->spi_hz, 1,
+	    LAN865X_SPI_HZ_MAX);
+	if (error == 0)
+		error = lan865x_check_range("plca_id", conf->plca_id, 0, 255);
+	if (error == 0)
+		error = lan865x_check_range("plca_count", conf->plca_count, 0,
+		    255);
+	if (error == 0)
+		error = lan865x_check_range("plca_to", conf->plca_to, 0, 255);
+	if (error == 0)
+		error = lan865x_check_range("plca_burst", conf->plca_burst, 0,
+		    255);
+	if (error == 0)
+		error = lan865x_check_range("plca_btmr", conf->plca_btmr, 0,
+		    255);
+	if (error != 0)
+		return (error);
 
 	if (TUNABLE_STR_FETCH("hw.lan865x.mac", mac, sizeof(mac)) == 0) {
 		m = conf->mac;
@@ -203,60 +383,681 @@ lan865x_print_conf(if_t ifp, const struct lan865x_conf *conf)
 	    conf->plca_btmr, conf->protected_rw, conf->backend);
 }
 
+/*
+ * Whether an error line may be printed now: errors on a running bus can
+ * repeat on every interrupt, and the log must stay readable.
+ */
+static bool
+lan865x_err_ok(struct lan865x_softc *sc)
+{
+	return (ppsratecheck(&sc->sc_err_last, &sc->sc_err_pps,
+		    LAN865X_ERR_PPS) != 0);
+}
+
+/*
+ * Opens the bus the conf names and sets sc_bus and sc_bus_arg. Logs
+ * what failed. Returns 0, EINVAL for a bad setting or ENXIO. Called at
+ * attach; lan865x_qnx_destroy() closes it.
+ */
+static int
+lan865x_backend_open(struct lan865x_softc *sc)
+{
+	struct lan865x_conf *conf = &sc->sc_conf;
+	struct lan865x_qnx_spi_info info;
+	int error;
+
+	if (strcmp(conf->backend, "sim") == 0) {
+		printf("lan865x: hw.lan865x.backend=\"sim\" needs a driver "
+		       "built with make SIM=1\n");
+		return (EINVAL);
+	}
+	if (strcmp(conf->backend, "spi") != 0) {
+		printf("lan865x: hw.lan865x.backend=\"%s\" is not spi or sim\n",
+		    conf->backend);
+		return (EINVAL);
+	}
+
+	memset(&info, 0, sizeof(info));
+	error = lan865x_qnx_spi_open(sc->sc_q, conf->spi,
+	    (uint32_t)conf->spi_hz, OA_TC6_XFER_MAX, &info);
+	if (error == EIO) {
+		printf("lan865x: %s did not take SPI mode 0 at %d Hz: mode "
+		       "0x%x, clock %u Hz\n",
+		    conf->spi, conf->spi_hz, (unsigned int)info.mode,
+		    (unsigned int)info.current_clkrate);
+		return (ENXIO);
+	}
+	if (error != 0) {
+		printf("lan865x: cannot open %s: error %d\n", conf->spi, error);
+		return (ENXIO);
+	}
+	error = lan865x_qnx_gpio_open(sc->sc_q, (unsigned int)conf->reset_gpio,
+	    (unsigned int)conf->irq_gpio);
+	if (error != 0) {
+		printf("lan865x: cannot take GPIO %d (RESET_N) and GPIO %d "
+		       "(IRQ_N) through rpi_gpio: error %d%s\n",
+		    conf->reset_gpio, conf->irq_gpio, error,
+		    error == EBUSY ? " (another client has the IRQ_N event)" :
+				     "");
+		return (ENXIO);
+	}
+	sc->sc_bus = &lan865x_qnx_bus_ops;
+	sc->sc_bus_arg = sc->sc_q;
+	return (0);
+}
+
+/* Whether IRQ_N is asserted. Worker thread. */
+static int
+lan865x_irq_asserted(struct lan865x_softc *sc, bool *asserted)
+{
+	return (lan865x_qnx_irq_asserted(sc->sc_q, asserted));
+}
+
+/*
+ * The first data chunk after configuring the chip: it reads a footer,
+ * which releases IRQ_N (TC6 7.7), and the footer must show SYNC, or the
+ * chip did not take the configuration (TC6 7.6). Returns 0 or ENXIO.
+ * sc_mtx held, or attach before the worker exists.
+ */
+static int
+lan865x_first_chunk(struct lan865x_softc *sc)
+{
+	struct oa_tc6_status st;
+	bool reinit;
+	int error;
+
+	error = oa_tc6_service(&sc->sc_tc, 1, &st);
+	if (error != 0 || !st.sync)
+		return (ENXIO);
+	if (st.exst) {
+		error = lan865x_handle_exst(&sc->sc_chip, &reinit);
+		if (error != 0 || reinit)
+			return (ENXIO);
+	}
+	return (0);
+}
+
+/*
+ * Resets, identifies and configures the chip at attach; the MAC stays
+ * off. Logs what failed and returns ENXIO for any chip problem, so that
+ * the load fails the same way whatever the reason.
+ */
+static int
+lan865x_chip_start(struct lan865x_softc *sc)
+{
+	const struct lan865x_conf *conf = &sc->sc_conf;
+	struct lan865x_cfg cfg;
+	uint32_t devid;
+	int error;
+
+	memset(&cfg, 0, sizeof(cfg));
+	memcpy(cfg.mac, conf->mac, sizeof(cfg.mac));
+	cfg.promisc = false;
+	cfg.protect = conf->protected_rw != 0;
+	cfg.plca.id = (uint8_t)conf->plca_id;
+	cfg.plca.count = (uint8_t)conf->plca_count;
+	cfg.plca.burst = (uint8_t)conf->plca_burst;
+	cfg.plca.btmr = (uint8_t)conf->plca_btmr;
+	cfg.plca.totmr = (uint8_t)conf->plca_to;
+
+	error = lan865x_attach(&sc->sc_chip, &sc->sc_tc, &cfg);
+	devid = sc->sc_chip.devid;
+	if (error == ENODEV) {
+		printf("lan865x: no LAN8650/1 of silicon B0 or B1 on %s "
+		       "(DEVID 0x%08x)\n",
+		    conf->spi, (unsigned int)devid);
+		return (ENXIO);
+	}
+	if (error == EINVAL) {
+		printf("lan865x: the chip does not take these settings "
+		       "(a PLCA coordinator needs plca_count > 0)\n");
+		return (ENXIO);
+	}
+	if (error != 0) {
+		printf("lan865x: no LAN8650/1 answering on %s: error %d\n",
+		    conf->spi, error);
+		return (ENXIO);
+	}
+	error = lan865x_first_chunk(sc);
+	if (error != 0) {
+		printf("lan865x: the chip on %s did not start after "
+		       "configuration\n",
+		    conf->spi);
+		return (error);
+	}
+	memcpy(sc->sc_mac, conf->mac, sizeof(sc->sc_mac));
+	sc->sc_promisc = false;
+	return (0);
+}
+
+/*
+ * Configures the chip again after it lost its configuration. On failure
+ * the worker tries again on every tick. sc_mtx held.
+ */
+static void
+lan865x_reinit_locked(struct lan865x_softc *sc)
+{
+	int error;
+
+	sc->sc_link = false;
+	error = lan865x_reinit(&sc->sc_chip);
+	if (error == 0)
+		error = lan865x_first_chunk(sc);
+	if (error != 0) {
+		if (!sc->sc_reinit || lan865x_err_ok(sc))
+			if_printf(sc->sc_ifp,
+			    "configuring the chip failed: error %d; trying "
+			    "again every second\n",
+			    error);
+		sc->sc_reinit = true;
+		return;
+	}
+	if_printf(sc->sc_ifp, "chip configured again\n");
+	sc->sc_reinit = false;
+	(void)lan865x_qnx_kick(sc->sc_q);
+}
+
+/*
+ * Moves the next frame of the transmit queue into the core, if the core
+ * has room and the interface runs. Frames the core cannot take are
+ * dropped and counted. sc_mtx held; worker thread.
+ */
+static void
+lan865x_tx_next_locked(struct lan865x_softc *sc)
+{
+	if_t ifp = sc->sc_ifp;
+	struct mbuf *m;
+	int len;
+
+	if (oa_tc6_tx_pending(&sc->sc_tc) ||
+	    (if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
+		return;
+	for (;;) {
+		mtx_lock(&sc->sc_txq_mtx);
+		m = mbufq_dequeue(&sc->sc_txq);
+		mtx_unlock(&sc->sc_txq_mtx);
+		if (m == NULL)
+			return;
+		len = m->m_pkthdr.len;
+		if (len < OA_TC6_TX_FRAME_MIN || len > OA_TC6_TX_FRAME_MAX) {
+			m_freem(m);
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
+			continue;
+		}
+		ETHER_BPF_MTAP(ifp, m);
+		m_copydata(m, 0, len, (caddr_t)sc->sc_txbuf);
+		sc->sc_tx_mcast = (m->m_flags & (M_BCAST | M_MCAST)) != 0;
+		m_freem(m);
+		if (oa_tc6_tx_frame(&sc->sc_tc, sc->sc_txbuf, (size_t)len) !=
+		    0) {
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
+			continue;
+		}
+		sc->sc_tx_len = (size_t)len;
+		return;
+	}
+}
+
+/* The core is done with the frame: count it, start the next one. */
+static void
+lan865x_tx_done(void *arg, int error)
+{
+	struct lan865x_softc *sc = arg;
+	if_t ifp = sc->sc_ifp;
+
+	if (error != 0) {
+		if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
+	} else {
+		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
+		if_inc_counter(ifp, IFCOUNTER_OBYTES, (int64_t)sc->sc_tx_len);
+		if (sc->sc_tx_mcast)
+			if_inc_counter(ifp, IFCOUNTER_OMCASTS, 1);
+	}
+	lan865x_tx_next_locked(sc);
+}
+
+/*
+ * A received frame: copied into an mbuf, with the IP header aligned, and
+ * kept for if_input until the worker lets go of sc_mtx.
+ */
+static void
+lan865x_rx_frame(void *arg, const uint8_t *buf, size_t len)
+{
+	struct lan865x_softc *sc = arg;
+	if_t ifp = sc->sc_ifp;
+	struct mbuf *m;
+
+	m = m_devget(__DECONST(char *, buf), (int)len, ETHER_ALIGN, ifp, NULL);
+	if (m == NULL) {
+		if_inc_counter(ifp, IFCOUNTER_IQDROPS, 1);
+		return;
+	}
+	if (mbufq_enqueue(&sc->sc_rxq, m) != 0) {
+		m_freem(m);
+		if_inc_counter(ifp, IFCOUNTER_IQDROPS, 1);
+		return;
+	}
+	if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
+}
+
+/*
+ * Copies the counters for the sysctls, and adds the frames the core and
+ * the chip lost since the last call to the interface error counters.
+ * sc_mtx held.
+ */
+static void
+lan865x_update_stats_locked(struct lan865x_softc *sc)
+{
+	struct oa_tc6_counters *t = &lan865x_stats.tc;
+	struct lan865x_counters *c = &lan865x_stats.chip;
+	uint32_t ierr, oerr;
+
+	oa_tc6_get_counters(&sc->sc_tc, t);
+	lan865x_get_counters(&sc->sc_chip, c);
+	ierr = t->rx_incomplete + t->rx_fd + t->rx_len_err + t->rx_fcs_err +
+	    c->rxboe;
+	oerr = c->txpe + c->txboe;
+	if (ierr != sc->sc_ierr_seen)
+		if_inc_counter(sc->sc_ifp, IFCOUNTER_IERRORS,
+		    (int64_t)(uint32_t)(ierr - sc->sc_ierr_seen));
+	if (oerr != sc->sc_oerr_seen)
+		if_inc_counter(sc->sc_ifp, IFCOUNTER_OERRORS,
+		    (int64_t)(uint32_t)(oerr - sc->sc_oerr_seen));
+	sc->sc_ierr_seen = ierr;
+	sc->sc_oerr_seen = oerr;
+}
+
+/*
+ * Moves data chunks until the chip has nothing more: no interrupt, no
+ * receive data, no frame that has credit to go (TC6 7.3, 7.7). Handles
+ * the extended status, and configures the chip again when it lost its
+ * configuration. sc_mtx held; worker thread.
+ */
+static void
+lan865x_service_locked(struct lan865x_softc *sc)
+{
+	struct oa_tc6_status st;
+	bool irq, reinit;
+	int error, i;
+
+	if (sc->sc_reinit)
+		return;
+	for (i = 0; i < LAN865X_SERVICE_MAX; i++) {
+		lan865x_tx_next_locked(sc);
+		error = oa_tc6_service(&sc->sc_tc, OA_TC6_MAX_BURST, &st);
+		if (error == ENXIO) {
+			if_printf(sc->sc_ifp,
+			    "chip lost its configuration (SYNC clear); "
+			    "configuring it again\n");
+			lan865x_reinit_locked(sc);
+			return;
+		}
+		if (error != 0) {
+			if (lan865x_err_ok(sc))
+				if_printf(sc->sc_ifp,
+				    "data transfer failed: error %d\n", error);
+			return;
+		}
+		if (st.exst) {
+			error = lan865x_handle_exst(&sc->sc_chip, &reinit);
+			if (error != 0) {
+				if (lan865x_err_ok(sc))
+					if_printf(sc->sc_ifp,
+					    "reading the chip status failed: "
+					    "error %d\n",
+					    error);
+				return;
+			}
+			if (reinit) {
+				if_printf(sc->sc_ifp,
+				    "chip reset itself or reported an "
+				    "internal error; configuring it again\n");
+				lan865x_reinit_locked(sc);
+				return;
+			}
+		}
+		error = lan865x_irq_asserted(sc, &irq);
+		if (error != 0) {
+			if (lan865x_err_ok(sc))
+				if_printf(sc->sc_ifp,
+				    "reading IRQ_N failed: error %d\n", error);
+			irq = false;
+		}
+		if (!irq && st.rca == 0 &&
+		    !(oa_tc6_tx_pending(&sc->sc_tc) && st.txc > 0))
+			return;
+	}
+	/* Still busy: let the ioctl paths in, then carry on. */
+	(void)lan865x_qnx_kick(sc->sc_q);
+}
+
+/* The tick: retry a failed configuration, poll the link. sc_mtx held. */
+static void
+lan865x_tick_locked(struct lan865x_softc *sc)
+{
+	bool up;
+	int error;
+
+	if (sc->sc_reinit)
+		lan865x_reinit_locked(sc);
+	if (sc->sc_reinit || sc->sc_state != LAN865X_UP)
+		return;
+	error = lan865x_link_up(&sc->sc_chip, &up);
+	if (error != 0) {
+		if (lan865x_err_ok(sc))
+			if_printf(sc->sc_ifp,
+			    "reading the link state failed: error %d\n", error);
+		return;
+	}
+	sc->sc_link = up;
+}
+
+/*
+ * The worker thread: waits for an event, services the chip under sc_mtx,
+ * then reports the link and hands received frames to the stack without
+ * the lock. Runs until detach sends LAN865X_QNX_EV_STOP.
+ */
+static void
+lan865x_worker(void *arg)
+{
+	struct lan865x_softc *sc = arg;
+	if_t ifp = sc->sc_ifp;
+	enum lan865x_qnx_event ev;
+	struct mbuf *m;
+	bool link;
+	int error;
+
+	for (;;) {
+		error = lan865x_qnx_wait(sc->sc_q, 0, &ev);
+		if (error != 0) {
+			if (lan865x_err_ok(sc))
+				if_printf(ifp,
+				    "waiting for events failed: error %d\n",
+				    error);
+			pause("lan865x", hz);
+			continue;
+		}
+		if (ev == LAN865X_QNX_EV_STOP)
+			break;
+
+		mtx_lock(&sc->sc_mtx);
+		if (ev == LAN865X_QNX_EV_TICK)
+			lan865x_tick_locked(sc);
+		lan865x_service_locked(sc);
+		lan865x_update_stats_locked(sc);
+		link = sc->sc_link;
+		mtx_unlock(&sc->sc_mtx);
+
+		if (link != sc->sc_link_reported) {
+			sc->sc_link_reported = link;
+			if_link_state_change(ifp,
+			    link ? LINK_STATE_UP : LINK_STATE_DOWN);
+		}
+		while ((m = mbufq_dequeue(&sc->sc_rxq)) != NULL)
+			if_input(ifp, m);
+	}
+
+	/*
+	 * Detach sleeps on our thread pointer with sc_mtx as interlock, and
+	 * kthread_exit() wakes that channel (as in FreeBSD). Taking sc_mtx
+	 * first makes sure detach is already asleep, so the wakeup cannot
+	 * be missed, and after it this thread runs no code of the module.
+	 */
+	mtx_lock(&sc->sc_mtx);
+	mtx_unlock(&sc->sc_mtx);
+	kthread_exit();
+}
+
+/*
+ * Starts the MAC with the interface's current address and promiscuous
+ * flag, and the link poll with it. sc_mtx held; ioctl or if_init.
+ */
+static void
+lan865x_init_locked(struct lan865x_softc *sc)
+{
+	if_t ifp = sc->sc_ifp;
+	const uint8_t *ll;
+	bool promisc, up;
+	int error;
+
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
+		return;
+	if (sc->sc_reinit) {
+		if_printf(ifp, "chip not configured; not starting\n");
+		return;
+	}
+
+	/*
+	 * A new address set with ifconfig arrives here: the stack takes the
+	 * interface down and up again for it (if_setlladdr()).
+	 */
+	ll = (const uint8_t *)if_getlladdr(ifp);
+	if (memcmp(ll, sc->sc_mac, ETHER_ADDR_LEN) != 0) {
+		if (!lan865x_mac_ok(ll))
+			if_printf(ifp,
+			    "not a unicast address; the chip keeps "
+			    "the old one\n");
+		else if (lan865x_set_mac(&sc->sc_chip, ll) == 0)
+			memcpy(sc->sc_mac, ll, ETHER_ADDR_LEN);
+	}
+	promisc = (if_getflags(ifp) & IFF_PROMISC) != 0;
+	if (promisc != sc->sc_promisc &&
+	    lan865x_set_promisc(&sc->sc_chip, promisc) == 0)
+		sc->sc_promisc = promisc;
+
+	error = lan865x_enable(&sc->sc_chip, true);
+	if (error != 0) {
+		if_printf(ifp, "starting the MAC failed: error %d\n", error);
+		return;
+	}
+	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, IFF_DRV_OACTIVE);
+	sc->sc_state = LAN865X_UP;
+	if (lan865x_link_up(&sc->sc_chip, &up) == 0)
+		sc->sc_link = up;
+	if (sc->sc_conf.verbose != 0)
+		if_printf(ifp, "up\n");
+	(void)lan865x_qnx_kick(sc->sc_q);
+}
+
+/*
+ * Stops the MAC and drops the frames waiting to be sent. The frame the
+ * core already has stays there and goes out after the next start.
+ * sc_mtx held.
+ */
+static void
+lan865x_stop_locked(struct lan865x_softc *sc)
+{
+	if_t ifp = sc->sc_ifp;
+	int error;
+
+	if_setdrvflagbits(ifp, 0, IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
+	sc->sc_state = LAN865X_DOWN;
+	sc->sc_link = false;
+	error = lan865x_enable(&sc->sc_chip, false);
+	if (error != 0)
+		if_printf(ifp, "stopping the MAC failed: error %d\n", error);
+	mtx_lock(&sc->sc_txq_mtx);
+	mbufq_drain(&sc->sc_txq);
+	mtx_unlock(&sc->sc_txq_mtx);
+	if (sc->sc_conf.verbose != 0)
+		if_printf(ifp, "down\n");
+	/* The worker reports the link going down. */
+	(void)lan865x_qnx_kick(sc->sc_q);
+}
+
 /* if_init: called by io-sock when the interface is configured or set up. */
 static void
-lan865x_init(void *arg __unused)
+lan865x_init(void *arg)
 {
-	/* Without chip access there is nothing to start. */
+	struct lan865x_softc *sc = arg;
+
+	mtx_lock(&sc->sc_mtx);
+	lan865x_init_locked(sc);
+	mtx_unlock(&sc->sc_mtx);
 }
 
 /*
  * if_transmit: called by io-sock with one frame, which this function owns
- * from then on. Only reachable if something bypasses the stack's "not
- * running" check, since lan865x_init never sets IFF_DRV_RUNNING.
+ * from then on. Queues it for the worker and wakes the worker; never
+ * waits for SPI. ENOBUFS when the queue is full.
  */
 static int
 lan865x_transmit(if_t ifp, struct mbuf *m)
 {
-	m_freem(m);
-	if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
-	return (ENXIO);
+	struct lan865x_softc *sc = if_getsoftc(ifp);
+	int error;
+
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0) {
+		m_freem(m);
+		return (ENETDOWN);
+	}
+	mtx_lock(&sc->sc_txq_mtx);
+	error = mbufq_enqueue(&sc->sc_txq, m);
+	mtx_unlock(&sc->sc_txq_mtx);
+	if (error != 0) {
+		m_freem(m);
+		if_inc_counter(ifp, IFCOUNTER_OQDROPS, 1);
+		return (ENOBUFS);
+	}
+	(void)lan865x_qnx_kick(sc->sc_q);
+	return (0);
 }
 
-/* if_qflush: the driver keeps no queue of its own. */
+/* if_qflush: drops the frames waiting to be sent. */
 static void
-lan865x_qflush(if_t ifp __unused)
+lan865x_qflush(if_t ifp)
 {
+	struct lan865x_softc *sc = if_getsoftc(ifp);
+
+	mtx_lock(&sc->sc_txq_mtx);
+	mbufq_drain(&sc->sc_txq);
+	mtx_unlock(&sc->sc_txq_mtx);
 }
 
-/* if_ioctl: called by io-sock for interface requests (ifconfig). */
+/* There is one medium only, and nothing to change. */
+static int
+lan865x_media_change(if_t ifp __unused)
+{
+	return (0);
+}
+
+static void
+lan865x_media_status(if_t ifp, struct ifmediareq *ifmr)
+{
+	struct lan865x_softc *sc = if_getsoftc(ifp);
+
+	ifmr->ifm_active = LAN865X_MEDIA;
+	ifmr->ifm_status = IFM_AVALID;
+	if (sc->sc_link_reported)
+		ifmr->ifm_status |= IFM_ACTIVE;
+}
+
+/*
+ * if_ioctl: called by io-sock for interface requests (ifconfig). The chip
+ * calls run under sc_mtx, synchronously.
+ */
 static int
 lan865x_ioctl(if_t ifp, u_long cmd, caddr_t data)
 {
+	struct lan865x_softc *sc = if_getsoftc(ifp);
+	struct ifreq *ifr = (struct ifreq *)data;
+	bool promisc;
+	int error, flags;
+
+	error = 0;
 	switch (cmd) {
 	case SIOCSIFFLAGS:
+		mtx_lock(&sc->sc_mtx);
+		flags = if_getflags(ifp);
+		if ((flags & IFF_UP) == 0) {
+			if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
+				lan865x_stop_locked(sc);
+		} else if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0) {
+			lan865x_init_locked(sc);
+		} else if (((flags ^ sc->sc_if_flags) & IFF_PROMISC) != 0) {
+			promisc = (flags & IFF_PROMISC) != 0;
+			if (lan865x_set_promisc(&sc->sc_chip, promisc) == 0)
+				sc->sc_promisc = promisc;
+			else
+				error = EIO;
+		}
+		sc->sc_if_flags = flags;
+		mtx_unlock(&sc->sc_mtx);
+		break;
 	case SIOCADDMULTI:
 	case SIOCDELMULTI:
-		/* No chip to program: accept the change. */
-		return (0);
+		/* The chip takes every multicast frame (lan865x.c). */
+		break;
+	case SIOCSIFMTU:
+		/* No frames longer than 1514 bytes (MAC_NCFGR.MAXFS off). */
+		if (ifr->ifr_mtu < ETHERMIN || ifr->ifr_mtu > ETHERMTU)
+			error = EINVAL;
+		else
+			if_setmtu(ifp, ifr->ifr_mtu);
+		break;
+	case SIOCGIFMEDIA:
+	case SIOCSIFMEDIA:
+		error = ifmedia_ioctl(ifp, ifr, &sc->sc_media, cmd);
+		break;
 	default:
-		return (ether_ioctl(ifp, cmd, data));
+		error = ether_ioctl(ifp, cmd, data);
+		break;
 	}
+	return (error);
 }
 
-/* Creates lan865x0. Called from the module handler at load. */
+/* Model and silicon revision for the load message. */
+static void
+lan865x_print_chip(struct lan865x_softc *sc)
+{
+	unsigned int model, rev;
+
+	model = OA_TC6_GET(sc->sc_chip.devid, LAN865X_DEVID_MODEL);
+	rev = OA_TC6_GET(sc->sc_chip.devid, LAN865X_DEVID_REV);
+	if_printf(sc->sc_ifp, "LAN%04x silicon %s on %s, driver %s\n", model,
+	    rev == LAN865X_DEVID_REV_B0 ? "B0" : "B1", sc->sc_conf.spi,
+	    LAN865X_VERSION);
+}
+
+/*
+ * Finds and configures the chip, creates lan865x0 and starts the worker.
+ * Called from the module handler at load. Any failure undoes what was
+ * done and returns an errno, and io-sock goes on without the interface.
+ */
 static int
-lan865x_attach(void)
+lan865x_load(void)
 {
 	struct lan865x_softc *sc;
 	if_t ifp;
 	int error;
 
+	if (lan865x_sc != NULL)
+		return (EEXIST);
 	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
 	error = lan865x_read_conf(&sc->sc_conf);
 	if (error != 0)
 		goto out_free_sc;
+	mtx_init(&sc->sc_mtx, "lan865x", NULL, MTX_DEF);
+	mtx_init(&sc->sc_txq_mtx, "lan865x txq", NULL, MTX_DEF);
+	mbufq_init(&sc->sc_txq, LAN865X_TXQ_LEN);
+	mbufq_init(&sc->sc_rxq, LAN865X_RXQ_LEN);
 
+	error = lan865x_qnx_create(&sc->sc_q);
+	if (error != 0) {
+		printf("lan865x: cannot create the event channel: error %d\n",
+		    error);
+		error = ENXIO;
+		goto out_destroy_mtx;
+	}
+	error = lan865x_backend_open(sc);
+	if (error != 0)
+		goto out_destroy_q;
+	error = oa_tc6_init(&sc->sc_tc, sc->sc_bus, sc->sc_bus_arg,
+	    &lan865x_frame_ops, sc);
+	if (error != 0)
+		goto out_destroy_q;
+
+	/* The frame callbacks use the interface, from the first chunk on. */
 	ifp = if_alloc(IFT_ETHER);
 	sc->sc_ifp = ifp;
 	if_setsoftc(ifp, sc);
@@ -266,32 +1067,100 @@ lan865x_attach(void)
 	if_settransmitfn(ifp, lan865x_transmit);
 	if_setqflushfn(ifp, lan865x_qflush);
 	if_setioctlfn(ifp, lan865x_ioctl);
-	ether_ifattach(ifp, sc->sc_conf.mac);
+	if_setbaudrate(ifp, IF_Mbps(10));
+	ifmedia_init(&sc->sc_media, 0, lan865x_media_change,
+	    lan865x_media_status);
+	ifmedia_add(&sc->sc_media, LAN865X_MEDIA, 0, NULL);
+	ifmedia_set(&sc->sc_media, LAN865X_MEDIA);
 
-	if_printf(ifp, "LAN865x driver %s\n", LAN865X_VERSION);
+	error = lan865x_chip_start(sc);
+	if (error != 0)
+		goto out_free_ifp;
+	error = lan865x_qnx_tick_start(sc->sc_q, LAN865X_TICK_MS);
+	if (error != 0) {
+		printf("lan865x: cannot start the tick timer: error %d\n",
+		    error);
+		error = ENXIO;
+		goto out_free_ifp;
+	}
+	error = kthread_add(lan865x_worker, sc, NULL, &sc->sc_td, 0, 0,
+	    "lan865x0");
+	if (error != 0) {
+		printf("lan865x: cannot start the worker thread: error %d\n",
+		    error);
+		goto out_free_ifp;
+	}
+	ether_ifattach(ifp, sc->sc_mac);
+	/* The link is down until the interface is up (lan865x_init_locked). */
+	if_link_state_change(ifp, LINK_STATE_DOWN);
+
+	lan865x_print_chip(sc);
 	if (sc->sc_conf.verbose != 0)
 		lan865x_print_conf(ifp, &sc->sc_conf);
 	lan865x_sc = sc;
 	return (0);
 
+out_free_ifp:
+	ifmedia_removeall(&sc->sc_media);
+	if_free(ifp);
+out_destroy_q:
+	lan865x_qnx_destroy(sc->sc_q);
+out_destroy_mtx:
+	mtx_destroy(&sc->sc_txq_mtx);
+	mtx_destroy(&sc->sc_mtx);
 out_free_sc:
 	free(sc, M_DEVBUF);
 	return (error);
 }
 
-/* Removes lan865x0. Called from the module handler at unload. */
-static void
-lan865x_detach(void)
+/*
+ * Stops the worker, removes lan865x0, turns the MAC off and releases the
+ * bus. Called from the module handler at unload. Returns EBUSY, which
+ * keeps the module loaded, if the worker cannot be stopped.
+ */
+static int
+lan865x_unload(void)
 {
 	struct lan865x_softc *sc;
+	if_t ifp;
+	int error;
 
 	sc = lan865x_sc;
 	if (sc == NULL)
-		return;
+		return (0);
+	ifp = sc->sc_ifp;
+
+	/* The worker's last words are explained at its end. */
+	mtx_lock(&sc->sc_mtx);
+	error = lan865x_qnx_stop(sc->sc_q);
+	if (error == 0)
+		msleep(sc->sc_td, &sc->sc_mtx, 0, "lan865x", 0);
+	mtx_unlock(&sc->sc_mtx);
+	if (error != 0) {
+		/* Freeing what the worker uses would crash io-sock. */
+		if_printf(ifp,
+		    "cannot stop the worker thread: error %d; "
+		    "leaving the interface in place\n",
+		    error);
+		return (EBUSY);
+	}
 	lan865x_sc = NULL;
-	ether_ifdetach(sc->sc_ifp);
-	if_free(sc->sc_ifp);
+
+	ether_ifdetach(ifp);
+	mtx_lock(&sc->sc_mtx);
+	error = lan865x_enable(&sc->sc_chip, false);
+	mtx_unlock(&sc->sc_mtx);
+	if (error != 0)
+		printf("lan865x: stopping the MAC failed: error %d\n", error);
+	ifmedia_removeall(&sc->sc_media);
+	if_free(ifp);
+	lan865x_qnx_destroy(sc->sc_q);
+	mbufq_drain(&sc->sc_txq);
+	mbufq_drain(&sc->sc_rxq);
+	mtx_destroy(&sc->sc_txq_mtx);
+	mtx_destroy(&sc->sc_mtx);
 	free(sc, M_DEVBUF);
+	return (0);
 }
 
 /* Module event handler, called by io-sock at load and unload. */
@@ -300,10 +1169,9 @@ lan865x_modevent(module_t mod __unused, int type, void *data __unused)
 {
 	switch (type) {
 	case MOD_LOAD:
-		return (lan865x_attach());
+		return (lan865x_load());
 	case MOD_UNLOAD:
-		lan865x_detach();
-		return (0);
+		return (lan865x_unload());
 	default:
 		return (EOPNOTSUPP);
 	}
