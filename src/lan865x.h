@@ -5,7 +5,8 @@
 
 /*
  * Chip layer for the Microchip LAN8650/1 10BASE-T1S MAC-PHY: reset and
- * identification, the MAC and its address filter, interrupt masks, the
+ * identification, the configuration of Microchip's application note
+ * AN1760, the MAC and its address filter, interrupt masks, the
  * extended status and the link state. It reaches the chip only through
  * the register functions of the TC6 core (oa_tc6.h).
  *
@@ -111,5 +112,13 @@ int lan865x_link_up(struct lan865x *sc, bool *up);
 /* Copies the counters. */
 void lan865x_get_counters(const struct lan865x *sc,
     struct lan865x_counters *cnt);
+
+/*
+ * The configuration of AN1760 (LAN8650/1 Configuration Application Note,
+ * DS60001760G) for silicon B0 and B1, in lan865x_an1760.c: reads the
+ * chip's trim values and writes the AN1760 tables. For the chip layer
+ * itself, right after a reset.
+ */
+int lan865x_an1760(struct oa_tc6 *tc);
 
 #endif /* LAN865X_H */

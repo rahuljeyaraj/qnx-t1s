@@ -189,8 +189,9 @@ lan865x_ncr(struct lan865x *sc, bool on)
 
 /*
  * The start-up of DS 4.1.2: reset, then everything the host configures
- * before it sets SYNC. Protection, if asked for, goes on first, so that
- * every write after it is protected. With SYNC set the chip takes and
+ * before it sets SYNC. AN1760 asks for its writes right after the reset;
+ * only the two identification reads, which choose the configuration, and
+ * turning protection on come first. With SYNC set the chip takes and
  * sends frames once the MAC is on (DS 6.5.1.4, 6.5.1.5).
  */
 int
@@ -211,7 +212,9 @@ lan865x_reinit(struct lan865x *sc)
 		if (error != 0)
 			return (error);
 	}
-	error = lan865x_mac_setup(sc);
+	error = lan865x_an1760(tc);
+	if (error == 0)
+		error = lan865x_mac_setup(sc);
 	if (error != 0)
 		return (error);
 

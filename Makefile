@@ -34,7 +34,7 @@ NM	= ntoaarch64-nm
 #   PORT  portable C99; no OS headers, also built by the host tests
 DEVS_SRCS = src/if_lan865x.c
 QNX_SRCS = src/lan865x_qnx.c
-PORT_SRCS = src/oa_tc6.c src/lan865x.c
+PORT_SRCS = src/oa_tc6.c src/lan865x.c src/lan865x_an1760.c
 
 # The io-sock driver flags, as set by the SDP's devs.mk and opt_global.mk.
 DEVS_INC = $(QNX_TARGET)/usr/include/devs
