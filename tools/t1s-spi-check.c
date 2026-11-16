@@ -404,7 +404,7 @@ cmd_regs(const struct opts *o)
 		goto out;
 	expect_event(q, LAN865X_QNX_EV_IRQ, "IRQ_N after reset");
 
-	(void)oa_tc6_init(tc, &lan865x_qnx_bus_ops, q);
+	(void)oa_tc6_init(tc, &lan865x_qnx_bus_ops, q, NULL, NULL);
 	if (read_reg(tc, OA_TC6_IDVER, "IDVER", &idver))
 		check(OA_TC6_GET(idver, OA_TC6_IDVER_MAJVER) == 1 &&
 			OA_TC6_GET(idver, OA_TC6_IDVER_MINVER) == 1,

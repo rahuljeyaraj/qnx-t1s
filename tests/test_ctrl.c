@@ -50,11 +50,27 @@ static const struct oa_tc6_bus_ops bus = {
 };
 
 static void
+frame_rx(void *arg, const uint8_t *buf, size_t len)
+{
+	(void)arg;
+	(void)buf;
+	(void)len;
+}
+
+static void
+frame_tx_done(void *arg, int error)
+{
+	(void)arg;
+	(void)error;
+}
+
+/* Register access needs no frame ops. */
+static void
 setup(void)
 {
 	bus_fail = 0;
 	sim_init(&sim);
-	T_ASSERT(oa_tc6_init(&tc, &bus, &sim) == 0);
+	T_ASSERT(oa_tc6_init(&tc, &bus, &sim, NULL, NULL) == 0);
 }
 
 static uint32_t
@@ -531,10 +547,21 @@ test_init_bad(void)
 {
 	struct oa_tc6_bus_ops nodelay = { bus_xfer, NULL, NULL };
 	struct oa_tc6_bus_ops noxfer = { NULL, bus_delay_us, NULL };
+	struct oa_tc6_frame_ops norx = { NULL, frame_tx_done };
+	struct oa_tc6_frame_ops notx = { frame_rx, NULL };
+	uint8_t f[OA_TC6_TX_FRAME_MIN];
 
-	T_ASSERT(oa_tc6_init(&tc, NULL, &sim) == EINVAL);
-	T_ASSERT(oa_tc6_init(&tc, &nodelay, &sim) == EINVAL);
-	T_ASSERT(oa_tc6_init(&tc, &noxfer, &sim) == EINVAL);
+	T_ASSERT(oa_tc6_init(&tc, NULL, &sim, NULL, NULL) == EINVAL);
+	T_ASSERT(oa_tc6_init(&tc, &nodelay, &sim, NULL, NULL) == EINVAL);
+	T_ASSERT(oa_tc6_init(&tc, &noxfer, &sim, NULL, NULL) == EINVAL);
+	T_ASSERT(oa_tc6_init(&tc, &bus, &sim, &norx, NULL) == EINVAL);
+	T_ASSERT(oa_tc6_init(&tc, &bus, &sim, &notx, NULL) == EINVAL);
+
+	/* Without frame ops only register access works. */
+	setup();
+	memset(f, 0, sizeof(f));
+	T_ASSERT(oa_tc6_tx_frame(&tc, f, sizeof(f)) == EINVAL);
+	T_ASSERT(oa_tc6_service(&tc, 1, NULL) == EINVAL);
 }
 
 static const struct t_case cases[] = {

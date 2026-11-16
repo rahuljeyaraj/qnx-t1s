@@ -30,5 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the two GPIO pins with two jumper wires before the MAC-PHY is
   connected, and reads the MAC-PHY's identification registers once it
   is. See `docs/hardware-setup.md`.
+- TC6 data transactions: Ethernet frames sent and received in chunks,
+  with transmit credits and the FCS of received frames checked. Tested
+  on the host against the simulator, including two simulated nodes
+  exchanging frames. The driver does not use it yet.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

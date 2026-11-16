@@ -41,12 +41,19 @@ functions. It is not in the tree yet.
 
 **TC6 protocol core** (`src/oa_tc6.c`, `src/oa_tc6.h`). The OPEN Alliance
 10BASE-T1x MAC-PHY Serial Interface (TC6): building and checking the
-32-bit headers and footers, and register access through control
-transactions, including protected mode. It works with any TC6 MAC-PHY,
-holds no global state and takes no locks; the glue serialises all calls.
-Functions return 0 or a positive `errno` value and never log; the glue
-decides what to report. Field definitions are in `src/oa_tc6_hdr.h`, the
-TC6 standard registers in `src/oa_tc6_reg.h`.
+32-bit headers and footers, register access through control
+transactions, including protected mode, and Ethernet frames through
+data transactions: transmit frames split into chunks within the chip's
+transmit credit, received frames put back together from chunks with
+their FCS checked and removed, and the error cases the specification
+defines (bad parity, a header the chip rejected, loss of
+configuration). One transmit frame is pending at a time; each frame
+starts in a chunk of its own, so no chunk carries the end of one frame
+and the start of the next. It works with any TC6 MAC-PHY that uses
+64-byte chunks, holds no global state and takes no locks; the glue
+serialises all calls. Functions return 0 or a positive `errno` value and
+never log; the glue decides what to report. Field definitions are in
+`src/oa_tc6_hdr.h`, the TC6 standard registers in `src/oa_tc6_reg.h`.
 
 **Bus operations** (`struct oa_tc6_bus_ops` in `src/oa_tc6.h`). The only
 way the core reaches the chip: one full-duplex SPI transfer with chip
