@@ -21,7 +21,8 @@ know they are running inside QNX.
  bus operations        struct oa_tc6_bus_ops
    |                               |
  QNX platform layer            simulator
- io-spi, GPIO                  sim/macphy_sim.c   plain C99
+ src/lan865x_qnx.c             sim/macphy_sim.c   plain C99
+ io-spi, rpi_gpio
 ```
 
 ## Layers
@@ -51,9 +52,16 @@ TC6 standard registers in `src/oa_tc6_reg.h`.
 way the core reaches the chip: one full-duplex SPI transfer with chip
 select held low for its whole length, a delay, and the reset pin.
 
-**QNX platform layer.** The bus operations on real hardware, through
-io-spi and the GPIO resource manager. It is the only code that includes
-QNX OS headers. It is not in the tree yet.
+**QNX platform layer** (`src/lan865x_qnx.c`, `src/lan865x_qnx.h`). The
+bus operations on real hardware: SPI transfers through io-spi, and the
+RESET_N and IRQ_N pins through QNX's rpi_gpio resource manager. It also
+provides what the driver's worker thread will wait on: the falling edge
+of IRQ_N, a kick from another thread, a periodic tick and a stop request,
+all arriving as pulses on one private channel. It sets the SPI mode and
+clock on every open and reads them back, because the system's `spi.conf`
+may configure the device for another chip. It is the only driver code
+that includes QNX OS headers; its own header uses no QNX types, so the
+glue can include it. The glue does not use it yet.
 
 **Simulator** (`sim/macphy_sim.c`, `sim/macphy_sim.h`). A software
 LAN8650/1 behind the same bus operations, used by the host tests. It

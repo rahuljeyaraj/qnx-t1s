@@ -6,7 +6,8 @@
 # of QNX's ure sample driver. See docs/build.md.
 #
 #   make          build build/aarch64le/devs-lan865x.so (needs the SDP
-#                 environment: source <sdp>/qnxsdp-env.sh)
+#                 environment, source <sdp>/qnxsdp-env.sh, and
+#                 RPI_GPIO_INC)
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 
@@ -15,8 +16,10 @@ OUT	= build/aarch64le
 TARGET	= $(OUT)/$(NAME)
 
 # Directory holding sys/rpi_gpio.h from QNX's rpi-gpio project
-# (<checkout>/resmgr/public). Not used by this version of the driver.
+# (<checkout>/resmgr/public). Required: the header is not in the SDP and
+# not in this repository.
 RPI_GPIO_INC ?=
+RPI_GPIO_URL = https://gitlab.com/qnx/projects/rpi-gpio
 # 1 builds the simulated MAC-PHY into the driver. Not used by this version
 # of the driver.
 SIM ?= 0
@@ -29,7 +32,7 @@ NM	= ntoaarch64-nm
 #   QNX   QNX platform code and tools; QNX OS headers only
 #   PORT  portable C99; no OS headers, also built by the host tests
 DEVS_SRCS = src/if_lan865x.c
-QNX_SRCS =
+QNX_SRCS = src/lan865x_qnx.c
 PORT_SRCS = src/oa_tc6.c
 
 # The io-sock driver flags, as set by the SDP's devs.mk and opt_global.mk.
@@ -45,7 +48,7 @@ DEVS_CFLAGS = \
 	-I$(DEVS_INC)/include_aarch64 -I$(DEVS_INC)/qnx \
 	-I$(DEVS_INC)/qnx-gen -I$(DEVS_INC)/sys-nto \
 	-Wextra
-QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
+QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -I$(RPI_GPIO_INC)
 PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
 
 # Only iosock_module_version and the linker sets io-sock reads
@@ -72,6 +75,12 @@ QCC_GOALS = $(filter-out check clean help,$(or $(MAKECMDGOALS),all))
 ifneq ($(QCC_GOALS),)
 ifeq ($(QNX_TARGET),)
 $(error QNX_TARGET is not set. Run "source <sdp>/qnxsdp-env.sh" first; see docs/build.md)
+endif
+ifeq ($(RPI_GPIO_INC),)
+$(error RPI_GPIO_INC is not set. Clone $(RPI_GPIO_URL) and pass RPI_GPIO_INC=<checkout>/resmgr/public; see docs/build.md)
+endif
+ifeq ($(wildcard $(RPI_GPIO_INC)/sys/rpi_gpio.h),)
+$(error $(RPI_GPIO_INC)/sys/rpi_gpio.h not found. RPI_GPIO_INC must name <checkout>/resmgr/public of $(RPI_GPIO_URL))
 endif
 endif
 
@@ -103,7 +112,8 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  all    build $(TARGET) (default; needs the QNX SDP)"
+	@echo "  all    build $(TARGET)"
+	@echo "         (default; needs the QNX SDP and RPI_GPIO_INC)"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
 
