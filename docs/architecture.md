@@ -74,7 +74,8 @@ glue can include it. The glue does not use it yet.
 LAN8650/1 behind the same bus operations, used by the host tests. It
 models the register file with the chip's reset values and access types,
 control transactions, header parity errors, loss of framing, resets and
-fault injection. Its data path checks transmit chunks as TC6 requires,
+fault injection, and logs every register write, so tests can check the
+exact sequence the chip layer writes. Its data path checks transmit chunks as TC6 requires,
 keeps a transmit buffer with credits, puts finished frames on a
 simulated wire with padding and FCS, filters received frames by MAC
 address, sends them to the host in chunks, and drives a model of the

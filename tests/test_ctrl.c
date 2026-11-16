@@ -357,7 +357,7 @@ test_sw_reset_timeout(void)
 /*
  * read_n and write_n with LEN 0, 1, 3 and 127: MAC registers from
  * MAC_HRB on (DS 11.2.3-11.2.12); addresses past MAC_SAT4 are not
- * implemented and read 0.
+ * implemented and read 0, except MAC_TI at 0x0077 (DS 11.2.24).
  */
 static void
 test_n(void)
@@ -377,7 +377,9 @@ test_n(void)
 		T_ASSERT(oa_tc6_read_n(&tc, MMS1(0x0020), r, n) == 0);
 		T_ASSERT(last_len() == 4 * (n + 2));
 		for (i = 0; i < n; i++) {
-			if (i >= 10)
+			if (i == 0x0077 - 0x0020)
+				want = w[i] & 0x00ffffff; /* MAC_TI */
+			else if (i >= 10)
 				want = 0;
 			else if (i % 2 == 1 && i >= 3)
 				want = w[i] & 0x0001ffff; /* MAC_SATn */

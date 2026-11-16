@@ -164,6 +164,8 @@ static const struct sim_reg_def sim_regs[] = {
 	{ 1, 0x0027, 0, 0x0001ffff, 0, 0, 0 },
 	{ 1, 0x0028, 0, 0xffffffff, 0, 0, 0 },
 	{ 1, 0x0029, 0, 0x0001ffff, 0, 0, 0 },
+	/* MAC_TI, TSU timer increment, DS 11.2.24: bits 31..24 RO. */
+	{ 1, 0x0077, 0, 0x00ffffff, 0, 0, 0 },
 
 	/* MMS 4: PHY vendor specific, 16 bits. */
 	{ 4, 0x0087, 0x8083, 0xf1ff, 0, 0, 0 }, /* CDCTL0, DS 11.5.51 */
@@ -260,11 +262,18 @@ sim_reg0(struct macphy_sim *s, unsigned int addr)
 	return (&s->reg[i]);
 }
 
+/*
+ * The AN1760 area, less the registers of the register file inside it,
+ * which keep their own behaviour.
+ */
 static bool
 sim_in_an(unsigned int mms, unsigned int addr)
 {
+	unsigned int i;
+
 	return (mms == 4 && addr >= SIM_AN_FIRST &&
-	    addr < SIM_AN_FIRST + SIM_AN_COUNT);
+	    addr < SIM_AN_FIRST + SIM_AN_COUNT &&
+	    sim_find(mms, addr, &i) == NULL);
 }
 
 /* Odd parity over the whole word, TC6 8.5.2. */
@@ -775,8 +784,8 @@ sim_answering(const struct macphy_sim *s)
 }
 
 /*
- * A register write from the host. Unknown registers and read-only bits
- * ignore it (TC6 7.4.2, 7.4.3).
+ * A register write from the host, logged first. Unknown registers and
+ * read-only bits ignore it (TC6 7.4.2, 7.4.3).
  */
 static void
 sim_reg_write(struct macphy_sim *s, unsigned int mms, unsigned int addr,
@@ -786,6 +795,12 @@ sim_reg_write(struct macphy_sim *s, unsigned int mms, unsigned int addr,
 	unsigned int i;
 	uint32_t v;
 
+	if (s->nwlog < SIM_WLOG_LEN) {
+		s->wlog[s->nwlog].mms = (uint8_t)mms;
+		s->wlog[s->nwlog].addr = (uint16_t)addr;
+		s->wlog[s->nwlog].val = val;
+	}
+	s->nwlog++;
 	if (sim_in_an(mms, addr)) {
 		s->an[addr - SIM_AN_FIRST] = (uint16_t)val;
 		/* AN "Indirect Read": 0x00DA = 0x2 loads 0x00D9. */
@@ -1330,6 +1345,12 @@ sim_poke(struct macphy_sim *s, unsigned int mms, unsigned int addr,
 		s->an[addr - SIM_AN_FIRST] = (uint16_t)val;
 	else if (sim_find(mms, addr, &i) != NULL)
 		s->reg[i] = val;
+}
+
+void
+sim_wlog_clear(struct macphy_sim *s)
+{
+	s->nwlog = 0;
 }
 
 void

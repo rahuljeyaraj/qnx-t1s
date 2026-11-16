@@ -50,6 +50,23 @@
 #define WR_IR_ADDR     0x2400d801u
 #define WR_IR_CTRL     0x2400da00u
 #define RD_IR_DATA     0x0400d901u
+#define RD_MMS4_003F   0x04003f00u
+#define WR_MMS4_003F   0x24003f01u
+#define RD_MMS4_0040   0x04004001u
+#define WR_MMS4_0040   0x24004000u
+#define RD_MMS4_0084   0x04008400u
+#define WR_MMS4_0084   0x24008401u
+#define RD_MMS4_00BB   0x0400bb00u
+#define WR_MMS4_00BB   0x2400bb01u
+#define RD_MMS4_00FF   0x0400ff00u
+#define WR_MMS4_00FF   0x2400ff01u
+#define RD_MMS4_0100   0x04010001u
+#define WR_MMS4_0100   0x24010000u
+#define WR_MMS4_0043_3 0x24004305u /* 0x0043 to 0x0045 */
+#define RD_CDCTL0      0x04008700u
+#define WR_CDCTL0      0x24008701u
+#define RD_MAC_TI      0x01007700u
+#define WR_MAC_TI      0x21007701u
 
 /* Data headers and footers (TC6 7.3.6, 7.3.7, 7.5.1). */
 #define DATA_POLL    0x80000000u
@@ -484,6 +501,122 @@ test_indirect_read(void)
 	xfer(tx, sizeof(tx));
 	T_EQ_U32(word(rx, 7), RD_IR_DATA);
 	T_EQ_U32(word(rx, 8), 0x0000001d);
+}
+
+/*
+ * The registers AN1760 Tables 1 and 2 write, MMS 4 0x0040 to 0x00BB,
+ * keep their values up to the next reset; the area ends at 0x00FF.
+ * CDCTL0 inside it keeps its read-only bits 11..9 (DS 11.5.51).
+ */
+static void
+test_an_area(void)
+{
+	sim_init(&sim);
+	write_reg(WR_MMS4_0040, 0x0002);
+	write_reg(WR_MMS4_0084, 0x24e3);
+	write_reg(WR_MMS4_00BB, 0x002b);
+	write_reg(WR_MMS4_00FF, 0xffff);
+	write_reg(WR_MMS4_003F, 0x1234);
+	write_reg(WR_MMS4_0100, 0x1234);
+	T_EQ_U32(read_reg(RD_MMS4_0040), 0x0002);
+	T_EQ_U32(read_reg(RD_MMS4_0084), 0x24e3);
+	T_EQ_U32(read_reg(RD_MMS4_00BB), 0x002b);
+	T_EQ_U32(read_reg(RD_MMS4_00FF), 0xffff);
+	T_EQ_U32(read_reg(RD_MMS4_003F), 0);
+	T_EQ_U32(read_reg(RD_MMS4_0100), 0);
+	T_EQ_U32(read_reg(RD_CDCTL0), 0x8083);
+	write_reg(WR_CDCTL0, 0xffff);
+	T_EQ_U32(read_reg(RD_CDCTL0), 0xf1ff);
+
+	sim_reset_pin(&sim, true);
+	sim_reset_pin(&sim, false);
+	T_EQ_U32(read_reg(RD_MMS4_0084), 0);
+	T_EQ_U32(read_reg(RD_CDCTL0), 0x8083);
+}
+
+/*
+ * MAC_TI (MMS 1 0x0077), the TSU timer increment AN1760 Table 1 sets:
+ * reset 0, bits 31..24 read-only (DS 11.2.24).
+ */
+static void
+test_mac_ti(void)
+{
+	sim_init(&sim);
+	T_EQ_U32(read_reg(RD_MAC_TI), 0);
+	write_reg(WR_MAC_TI, 0xffffffff);
+	T_EQ_U32(read_reg(RD_MAC_TI), 0x00ffffff);
+	write_reg(WR_MAC_TI, 0x00000028);
+	T_EQ_U32(read_reg(RD_MAC_TI), 0x00000028);
+}
+
+static bool
+wlog_is(unsigned int i, unsigned int mms, unsigned int addr, uint32_t val)
+{
+	if (i >= sim.nwlog || i >= SIM_WLOG_LEN) {
+		t_diag("write log entry %u missing", i);
+		return (T_ASSERT(false));
+	}
+	return (T_EQ_U32(sim.wlog[i].mms, mms) &&
+	    T_EQ_U32(sim.wlog[i].addr, addr) && T_EQ_U32(sim.wlog[i].val, val));
+}
+
+/*
+ * The write log: one entry per register written, in order, including
+ * each register of a multi-register write (TC6 7.4.1), a protected
+ * write (TC6 7.4.4), unknown and read-only registers (TC6 7.4.3, which
+ * the chip "ignores"), and writes across a reset. Reads, writes after
+ * a bad header (TC6 7.5.1) and protected writes with a wrong complement
+ * are not carried out and not logged.
+ */
+static void
+test_wlog(void)
+{
+	const uint8_t multi[] = { W(WR_MMS4_0043_3), W(0x00ff), W(0xffff),
+		W(0x0000), W(0) };
+	const uint8_t bad_hdr[] = { W(WR_MMS4_0040 ^ 1), W(0x5555), W(0) };
+	const uint8_t prot_ok[] = { W(WR_MAC_TI), W(0x00000028),
+		W(~0x00000028u), W(0) };
+	const uint8_t prot_bad[] = { W(WR_MAC_TI), W(0x00000029), W(0), W(0) };
+
+	sim_init(&sim);
+	T_EQ_U32(sim.nwlog, 0);
+	write_reg(WR_CONFIG0, 0x00009006);
+	(void)read_reg(RD_CONFIG0);
+	write_reg(WR_RSVD7, 0x00000001);
+	write_reg(WR_IDVER, 0x00000002);
+	xfer(multi, sizeof(multi));
+	xfer(bad_hdr, sizeof(bad_hdr));
+	sim_reset_pin(&sim, true);
+	sim_reset_pin(&sim, false);
+	write_reg(WR_CONFIG0, 0x00000026);
+	xfer(prot_ok, sizeof(prot_ok));
+	xfer(prot_bad, sizeof(prot_bad));
+
+	T_EQ_U32(sim.nwlog, 8);
+	wlog_is(0, 0, 0x0004, 0x00009006);
+	wlog_is(1, 0, 0x0007, 0x00000001);
+	wlog_is(2, 0, 0x0000, 0x00000002);
+	wlog_is(3, 4, 0x0043, 0x00ff);
+	wlog_is(4, 4, 0x0044, 0xffff);
+	wlog_is(5, 4, 0x0045, 0x0000);
+	wlog_is(6, 0, 0x0004, 0x00000026);
+	wlog_is(7, 1, 0x0077, 0x00000028);
+
+	sim_wlog_clear(&sim);
+	T_EQ_U32(sim.nwlog, 0);
+}
+
+/* A full log keeps counting but stops recording. */
+static void
+test_wlog_full(void)
+{
+	unsigned int i;
+
+	sim_init(&sim);
+	for (i = 0; i < SIM_WLOG_LEN + 2; i++)
+		write_reg(WR_MMS4_0040, i);
+	T_EQ_U32(sim.nwlog, SIM_WLOG_LEN + 2);
+	wlog_is(SIM_WLOG_LEN - 1, 4, 0x0040, SIM_WLOG_LEN - 1);
 }
 
 /* Faults last for the transfers asked for, no longer. */
@@ -1376,6 +1509,10 @@ static const struct t_case cases[] = {
 	T_CASE(test_exst),
 	T_CASE(test_mixed),
 	T_CASE(test_indirect_read),
+	T_CASE(test_an_area),
+	T_CASE(test_mac_ti),
+	T_CASE(test_wlog),
+	T_CASE(test_wlog_full),
 	T_CASE(test_faults),
 	T_CASE(test_trace),
 	T_CASE(test_in_place),

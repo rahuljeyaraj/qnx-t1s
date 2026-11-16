@@ -20,7 +20,10 @@
  * access types; control transactions with any number of commands per
  * transaction, protected mode and address increment disable; header
  * parity errors; loss of framing; software and pin reset; the AN1760
- * indirect read.
+ * indirect read and the registers AN1760 writes, kept as plain storage
+ * since the documents give no behaviour for most of them. A log of
+ * register writes lets tests check what the host wrote, and in which
+ * order.
  *
  * Data transactions carry frames both ways. Transmit chunks are checked
  * as TC6 7.3.8 describes and collected in a buffer of 48 chunks; a
@@ -45,11 +48,18 @@
 #include <stdint.h>
 
 /* Registers in the simulated register file (see sim_regs[]). */
-#define SIM_NREGS 30
+#define SIM_NREGS 31
 
-/* The AN1760 configuration area, MMS 4 0x00D0 to 0x00FF. */
-#define SIM_AN_FIRST 0x00d0
-#define SIM_AN_COUNT 48
+/*
+ * The area AN1760 writes, MMS 4 0x0040 to 0x00FF: plain 16-bit storage,
+ * 0 after reset. Registers of the register file inside it (CDCTL0) keep
+ * their own reset values and access types.
+ */
+#define SIM_AN_FIRST 0x0040
+#define SIM_AN_COUNT 192
+
+/* Register writes kept in the write log. */
+#define SIM_WLOG_LEN 256
 
 /* Transfers kept in the trace, and bytes kept of each one. */
 #define SIM_TRACE_LEN	8
@@ -84,6 +94,13 @@ struct sim_xfer_rec {
 	size_t len; /* bytes transferred; mosi/miso hold the first ones */
 	uint8_t mosi[SIM_TRACE_BYTES];
 	uint8_t miso[SIM_TRACE_BYTES];
+};
+
+/* One register write the chip carried out, as the host sent it. */
+struct sim_wr {
+	uint8_t mms;
+	uint16_t addr;
+	uint32_t val;
 };
 
 /* A one-shot bit flip in the next transfer. */
@@ -157,6 +174,15 @@ struct macphy_sim {
 	uint32_t rx_ignored;  /* RX off, SYNC 0, or filtered out */
 	uint32_t rx_bad;      /* wrong length or FCS on the wire */
 	uint32_t rx_overflow; /* no room: RXBOE */
+
+	/*
+	 * Every register write the chip carried out, in order, whether or
+	 * not the register exists: wlog[i] for i below SIM_WLOG_LEN and
+	 * nwlog. Survives resets; sim_wlog_clear() empties it.
+	 */
+	struct sim_wr wlog[SIM_WLOG_LEN];
+	unsigned int nwlog;
+
 	unsigned trace_next;
 	unsigned trace_count;
 	struct sim_xfer_rec trace[SIM_TRACE_LEN];
@@ -250,6 +276,9 @@ void sim_fault_fd(struct macphy_sim *s);
 void sim_fault_txc_zero(struct macphy_sim *s, unsigned int n);
 /* The chip resets itself now: SYNC = 0, RESETC = 1 (TC6 7.6). */
 void sim_fault_reset(struct macphy_sim *s);
+
+/* Empties the write log. */
+void sim_wlog_clear(struct macphy_sim *s);
 
 /*
  * A recent transfer: back 0 is the last one, 1 the one before. NULL if
