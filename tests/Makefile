@@ -14,13 +14,15 @@ STD	= -std=c99 -pedantic
 CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
-TESTS	= test_hdr test_sim test_ctrl
+TESTS	= test_hdr test_sim test_ctrl test_data test_two_nodes
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
 SRCS_test_hdr	=
 SRCS_test_sim	= ../sim/macphy_sim.c
 SRCS_test_ctrl	= ../src/oa_tc6.c ../sim/macphy_sim.c
+SRCS_test_data	= ../src/oa_tc6.c ../sim/macphy_sim.c
+SRCS_test_two_nodes = ../src/oa_tc6.c ../sim/macphy_sim.c
 
 HARNESS	= t.c t.h
 HDRS	= $(wildcard ../src/*.h ../sim/*.h)
