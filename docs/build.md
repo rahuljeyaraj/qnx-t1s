@@ -38,6 +38,10 @@ The result is `build/aarch64le/devs-lan865x.so`, and the check tool
 `build/aarch64le/t1s-spi-check` for the Pi (see
 [hardware-setup.md](hardware-setup.md)). `make clean` removes `build/`.
 
+`make SIM=1 RPI_GPIO_INC=...` builds the same driver with a simulated
+LAN8650/1 built in, in `build/aarch64le-sim/`, to try the driver without
+hardware (see [usage.md](usage.md)).
+
 ## Run the host tests
 
 The protocol code is plain C99 and is tested on the build machine,
@@ -61,19 +65,6 @@ make -C tests check CC=gcc CFLAGS="-Wall -Wextra -Werror -fsanitize=address,unde
 
 ## Try the module
 
-Copy `devs-lan865x.so` and a configuration file to the target and start a
-separate io-sock instance for it, so the main network stack is not
-affected:
-
-```sh
-io-sock -o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
-SOCK=/alt ifconfig lan865x0
-```
-
-[config/lan865x.conf.example](../config/lan865x.conf.example) lists the
-settings. The driver takes no options after `-d`; all settings go in the
-configuration file. io-sock reads lines of the form `name="value"`, so
-write numbers in double quotes too.
-
-To remove the module again, `umount /alt/dev/io-sock/devs-lan865x.so` or
-stop that io-sock instance.
+Copy `devs-lan865x.so` and a configuration file to the target and load
+it into a separate io-sock instance; [usage.md](usage.md) describes the
+settings, loading and unloading, and the simulator build.

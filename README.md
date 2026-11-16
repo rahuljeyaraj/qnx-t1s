@@ -12,8 +12,10 @@ target board is the Raspberry Pi 4 Model B.
 
 ## Status
 
-Early development. The driver is not usable yet. Options, interface names
-and the source layout will change without notice until the first release.
+Early development. The driver runs inside io-sock and passes traffic
+with the simulated chip; it has not been tested with LAN8651 hardware
+yet. Options, interface names and the source layout will change without
+notice until the first release.
 
 ## Planned supported hardware
 
@@ -32,6 +34,11 @@ and BSP build each release was tested with.
 See [docs/build.md](docs/build.md). You need your own QNX SDP 8.0
 installation: this repository contains no QNX SDP files, and releases are
 source only.
+
+## Usage
+
+See [docs/usage.md](docs/usage.md): the configuration file, loading the
+driver into io-sock, and trying it without hardware.
 
 ## Licence
 
