@@ -22,5 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TC6 register access through control transactions, with protected
   mode, tested on the host against a simulated LAN8650/1. The driver
   does not use it yet.
+- QNX platform layer: SPI through io-spi, and the reset and interrupt
+  pins through QNX's rpi_gpio resource manager. The driver does not use
+  it yet. Building now needs `sys/rpi_gpio.h` from QNX's rpi-gpio
+  project (`make RPI_GPIO_INC=...`).
+- `t1s-spi-check`, a tool for the Raspberry Pi that checks the SPI bus
+  and the two GPIO pins with two jumper wires before the MAC-PHY is
+  connected, and reads the MAC-PHY's identification registers once it
+  is. See `docs/hardware-setup.md`.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

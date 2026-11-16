@@ -34,8 +34,9 @@ make RPI_GPIO_INC=<rpi-gpio>/resmgr/public
 SDP's `make` on the `PATH`. `RPI_GPIO_INC` names the directory that holds
 `sys/rpi_gpio.h`. Without either, `make` stops and says what is missing.
 
-The result is `build/aarch64le/devs-lan865x.so`. `make clean` removes
-`build/`.
+The result is `build/aarch64le/devs-lan865x.so`, and the check tool
+`build/aarch64le/t1s-spi-check` for the Pi (see
+[hardware-setup.md](hardware-setup.md)). `make clean` removes `build/`.
 
 ## Run the host tests
 
