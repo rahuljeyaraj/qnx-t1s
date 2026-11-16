@@ -30,15 +30,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install clang-format 18
+      # One exact release, the one contributors use: releases within 18.1
+      # format some code differently.
+      - name: Install clang-format 18.1.8
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format-18
+          python3 -m venv "$RUNNER_TEMP/clang-format"
+          "$RUNNER_TEMP/clang-format/bin/pip" install --require-hashes \
+              -r .github/requirements-clang-format.txt
+          echo "$RUNNER_TEMP/clang-format/bin" >> "$GITHUB_PATH"
+      # Changed C files only, or every C file when the rules or the
+      # clang-format release changed.
       - name: Check formatting of changed C files
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          clang-format --version
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+              git diff --quiet "$BASE" HEAD -- .clang-format \
+                  .github/requirements-clang-format.txt; then
             files=$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.c' '*.h')
           else
             files=$(git ls-files -- '*.c' '*.h')
@@ -47,7 +56,7 @@ jobs:
             echo "No C files to check."
             exit 0
           fi
-          printf '%s\n' "$files" | xargs -d '\n' clang-format-18 --dry-run --Werror
+          printf '%s\n' "$files" | xargs -d '\n' clang-format --dry-run --Werror
 
   licence:
     name: licence

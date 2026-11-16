@@ -43,9 +43,12 @@ request.
 
 C code follows FreeBSD [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9),
 the style of the io-sock driver API. [.clang-format](.clang-format) is
-taken from `freebsd-src`, and CI checks it with clang-format 18:
+taken from `freebsd-src`, and CI checks it with clang-format 18.1.8.
+Use exactly that release: others within 18.1, such as the one Ubuntu
+24.04 packages, format some code differently.
 
 ```sh
+pip install clang-format==18.1.8
 clang-format -i path/to/file.c
 ```
 
@@ -212,7 +215,7 @@ CI runs on every pull request and every push to `main`:
 
 | Check | What it does |
 |---|---|
-| format | `clang-format --dry-run --Werror` on changed C files |
+| format | clang-format 18.1.8 `--dry-run --Werror` on changed C files, or on all of them when `.clang-format` or the clang-format release changes |
 | licence | `reuse lint` |
 | commits | subject format, body present, `Signed-off-by:` present, no `fixup!` or `WIP` |
 | host-tests | `make -C tests check` with gcc and the address and undefined-behaviour sanitizers |
