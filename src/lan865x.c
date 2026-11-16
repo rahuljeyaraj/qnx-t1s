@@ -1,7 +1,10 @@
-/****************************************************************************
- * drivers/net/oa_tc6/oa_tc6_lan865x.c
- *
+/*
+ * SPDX-FileCopyrightText: The Apache Software Foundation
+ * SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Ported from Apache NuttX drivers/net/oa_tc6/oa_tc6_lan865x.c (commit
+ * 10334173310f). Changed for QNX io-sock; see git history for details.
  *
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -17,708 +20,327 @@
  * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.  See the
  * License for the specific language governing permissions and limitations
  * under the License.
- *
- ****************************************************************************/
+ */
 
-/****************************************************************************
- * Included Files
- ****************************************************************************/
+/*
+ * LAN8650/1 chip layer; see lan865x.h for the rules every function
+ * follows. "DS" is the LAN8650/1 data sheet, DS60001734E; "TC6" the OPEN
+ * Alliance 10BASE-T1x MAC-PHY Serial Interface, version 1.1; "AN1760"
+ * the LAN8650/1 Configuration Application Note, DS60001760G.
+ */
 
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
-#include <nuttx/debug.h>
-
-#include <nuttx/kmalloc.h>
-
+#include "lan865x.h"
+#include "lan865x_reg.h"
 #include "oa_tc6.h"
-#include "oa_tc6_lan865x.h"
 
-/****************************************************************************
- * Preprocessor Macros
- ****************************************************************************/
+/* RESET_N is held low for at least 5 us (DS 9.6.3, Table 9-8); twice that. */
+#define LAN865X_RESET_ASSERT_US 10
 
-#define LAN865X_ADDR_FILTER_SLOTS 4
-#define LAN865X_ADDR_FILTER_FULL  0xf
+/* The chip implements TC6 version 1.1 (DS 11.1.1). */
+#define LAN865X_IDVER_MAJ 1
+#define LAN865X_IDVER_MIN 1
 
-/****************************************************************************
- * Private Types
- ****************************************************************************/
+/*
+ * OA_CONFIG0 as the chip runs: configured (SYNC), receive frames start at
+ * word 0 of a chunk (ZARFE; also the workaround for silicon erratum s3 of
+ * B0), 64-byte chunks, which the core needs, no cut-through, no timestamps,
+ * transmit FCS added by the MAC (DS 11.1.5). PROTE is added when control
+ * data is protected.
+ */
+#define LAN865X_CONFIG0                                                  \
+	(OA_TC6_CONFIG0_SYNC |                                           \
+	    OA_TC6_PUT(LAN865X_CONFIG0_RFA_ZARFE, LAN865X_CONFIG0_RFA) | \
+	    OA_TC6_PUT(OA_TC6_CONFIG0_CPS_64, OA_TC6_CONFIG0_CPS))
 
-struct lan865x_addrfilter
+/*
+ * Extended status (TC6 7.7, 9.2.11; DS 11.1.9): every error the transmit
+ * and receive paths can report raises EXST, so it is counted and the
+ * frames lost with it are accounted for. Masked: the timestamp captures
+ * and the transmit FCS check, which are not used; the PHY interrupt,
+ * whose sources this layer does not use; and the control data
+ * protection error unless protection is on. RESETC cannot be masked.
+ */
+#define LAN865X_IMASK0                                                         \
+	(OA_TC6_IMASK0_CDPEM | OA_TC6_IMASK0_TXFCSEM | OA_TC6_IMASK0_TTSCACM | \
+	    OA_TC6_IMASK0_TTSCABM | OA_TC6_IMASK0_TTSCAAM |                    \
+	    OA_TC6_IMASK0_PHYINTM)
+
+/*
+ * OA_STATUS1 (DS 11.1.7, 11.1.10): unmasked are the internal errors after
+ * which the data sheet asks for a reset, the 1.8 V under-voltage and SRAM
+ * ECC errors. The timestamp and synchronisation events stay masked, and
+ * so do the two unnamed writable bits, at their reset value of 1.
+ */
+#define LAN865X_STATUS1_NEEDS_RESET                        \
+	(LAN865X_STATUS1_BUSER | LAN865X_STATUS1_FSMSTER | \
+	    LAN865X_STATUS1_TXNER | LAN865X_STATUS1_RXNER)
+#define LAN865X_IMASK1                                          \
+	(LAN865X_IMASK1_WRITABLE &                              \
+	    ~(LAN865X_IMASK1_BUSERM | LAN865X_IMASK1_FSMSTERM | \
+		LAN865X_IMASK1_TXNERM | LAN865X_IMASK1_RXNERM | \
+		LAN865X_IMASK1_UV18M | LAN865X_IMASK1_ECCM))
+
+/*
+ * MAC_NCFGR bits this layer decides; the others keep their value (DS
+ * 11.2.2). The receive FCS stays with the frame (RFCS = 0): the core
+ * checks it. Broadcasts are taken (NBC = 0) and every multicast frame
+ * passes the hash (MTIHEN with the hash all ones), as IPv6 needs.
+ */
+#define LAN865X_NCFGR_CLEAR                                  \
+	(LAN865X_MAC_NCFGR_RFCS | LAN865X_MAC_NCFGR_UNIHEN | \
+	    LAN865X_MAC_NCFGR_NBC | LAN865X_MAC_NCFGR_CAF)
+#define LAN865X_NCFGR_SET LAN865X_MAC_NCFGR_MTIHEN
+
+/* The station address lives in specific address slot 1 (DS 6.5.1.2). */
+#define LAN865X_MAC_SLOT 1
+
+/*
+ * Only a chip AN1760 has a configuration for is used: a LAN8650 or
+ * LAN8651, silicon B0 or B1, by DEVID. OA_PHYID cannot tell them apart
+ * (silicon erratum s1).
+ */
+static int
+lan865x_identify(struct lan865x *sc)
 {
-  uint8_t addrs[LAN865X_ADDR_FILTER_SLOTS][6]; /* Addresses that pass   */
-  uint8_t active;                              /* LSB is the first slot
-                                                * 1 active, 0 inactive  */
-};
+	uint32_t v, model, rev;
+	int error;
 
-struct lan865x_driver_s
-{
-  struct oa_tc6_driver_s oa_tc6_dev;
+	error = oa_tc6_read(sc->tc, OA_TC6_IDVER, &v);
+	if (error != 0)
+		return (error);
+	if (OA_TC6_GET(v, OA_TC6_IDVER_MAJVER) != LAN865X_IDVER_MAJ ||
+	    OA_TC6_GET(v, OA_TC6_IDVER_MINVER) != LAN865X_IDVER_MIN)
+		return (ENODEV);
 
-  struct lan865x_addrfilter filter;
-};
-
-/****************************************************************************
- * Private Function Prototypes
- ****************************************************************************/
-
-/* Helper functions */
-
-static int lan865x_init_mac_addr(FAR struct lan865x_driver_s *priv);
-static int lan865x_refresh_mac_filter(FAR struct lan865x_driver_s *priv);
-static int lan865x_set_filter_slot(FAR struct lan865x_driver_s *priv,
-                                   FAR const uint8_t *mac,
-                                   int slot);
-static int lan865x_indirect_read(FAR struct lan865x_driver_s *priv,
-                                 uint8_t addr, uint8_t mask,
-                                 FAR uint8_t *regval);
-static int lan865x_config(FAR struct lan865x_driver_s *priv);
-static int lan865x_enable(FAR struct lan865x_driver_s *priv);
-static int lan865x_disable(FAR struct lan865x_driver_s *priv);
-
-/* OA-TC6 lower callbacks */
-
-static int lan865x_action(FAR struct oa_tc6_driver_s *dev,
-                          enum oa_tc6_action_e action);
-static int lan865x_addmac(FAR struct oa_tc6_driver_s *dev,
-                          FAR const uint8_t *mac);
-static int lan865x_rmmac(FAR struct oa_tc6_driver_s *dev,
-                         FAR const uint8_t *mac);
-#ifdef CONFIG_NETDEV_IOCTL
-static int lan865x_ioctl(FAR struct oa_tc6_driver_s *dev, int cmd,
-                         unsigned long arg);
-#endif
-
-/****************************************************************************
- * Private Data
- ****************************************************************************/
-
-static const struct oa_tc6_ops_s g_lan865x_ops =
-{
-  lan865x_action,
-  lan865x_addmac,
-  lan865x_rmmac,
-#ifdef CONFIG_NETDEV_IOCTL
-  lan865x_ioctl
-#endif
-};
-
-/****************************************************************************
- * Private Functions
- ****************************************************************************/
-
-/****************************************************************************
- * Name: lan865x_init_mac_addr
- *
- * Description:
- *   Read the OUI from the MAC-PHY and use it as the top 3 bytes of the MAC
- *   address. The lower 3 bytes of the MAC address are read from
- *   the configuration (LAN865x does not have a factory-assigned MAC
- *   address).
- *   Store the created MAC address into the driver structure.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_init_mac_addr(FAR struct lan865x_driver_s *priv)
-{
-  FAR struct oa_tc6_driver_s *dev = &priv->oa_tc6_dev;
-
-  uint32_t regval;
-  uint8_t  mac[6];
-
-  if (oa_tc6_read_reg(dev, OA_TC6_PHYID_REGID, &regval))
-    {
-      return ERROR;
-    }
-
-  mac[0] = oa_tc6_bitrev8(regval >> 26);
-  mac[1] = oa_tc6_bitrev8(regval >> 18);
-  mac[2] = oa_tc6_bitrev8(regval >> 10);
-
-  /* LAN865x has not the factory-assigned MAC address
-   * Load from config, later possibly set using SIOCSIFHWADDR ioctl
-   */
-
-  mac[3] = (uint8_t)(CONFIG_NET_OA_TC6_LAN865X_MAC >> 16);
-  mac[4] = (uint8_t)(CONFIG_NET_OA_TC6_LAN865X_MAC >> 8);
-  mac[5] = (uint8_t)CONFIG_NET_OA_TC6_LAN865X_MAC;
-
-  oa_tc6_store_mac_addr(dev, mac);
-
-  return OK;
+	error = oa_tc6_read(sc->tc, LAN865X_DEVID, &v);
+	if (error != 0)
+		return (error);
+	sc->devid = v;
+	model = OA_TC6_GET(v, LAN865X_DEVID_MODEL);
+	rev = OA_TC6_GET(v, LAN865X_DEVID_REV);
+	if (model != LAN865X_DEVID_MODEL_8650 &&
+	    model != LAN865X_DEVID_MODEL_8651)
+		return (ENODEV);
+	if (rev != LAN865X_DEVID_REV_B0 && rev != LAN865X_DEVID_REV_B1)
+		return (ENODEV);
+	return (0);
 }
 
-/****************************************************************************
- * Name: lan865x_refresh_mac_filter
- *
- * Description:
- *   Reinitialize all filter slots in the MAC-PHY marked active in the filter
- *   structure. This is called during the config procedure.
- *   The reason is that the config procedure may be called as a consequence
- *   of the MAC-PHY losing its configuration, for example as a result of an
- *   unexpected power cycle.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_refresh_mac_filter(FAR struct lan865x_driver_s *priv)
+/*
+ * Bottom half first: it turns the slot off, and writing the top half
+ * turns it on again with the new address (DS 6.5.1.2).
+ */
+static int
+lan865x_write_slot(struct lan865x *sc, unsigned int slot,
+    const uint8_t mac[LAN865X_MAC_LEN])
 {
-  uint8_t active = priv->filter.active;
-  int i;
+	uint32_t sab, sat;
+	int error;
 
-  for (i = 0; i < LAN865X_ADDR_FILTER_SLOTS; i++)
-    {
-      if (active & (1 << i))
-        {
-          FAR uint8_t *mac = priv->filter.addrs[i];
-
-          /* Slot (i + 1) as LAN865x slots are numbered from 1 */
-
-          if (lan865x_set_filter_slot(priv, mac, i + 1))
-            {
-              return ERROR;
-            }
-        }
-    }
-
-  return OK;
+	sab = (uint32_t)mac[3] << 24 | (uint32_t)mac[2] << 16 |
+	    (uint32_t)mac[1] << 8 | mac[0];
+	sat = (uint32_t)mac[5] << 8 | mac[4];
+	error = oa_tc6_write(sc->tc, LAN865X_MAC_SAB(slot), sab);
+	if (error != 0)
+		return (error);
+	return (oa_tc6_write(sc->tc, LAN865X_MAC_SAT(slot), sat));
 }
 
-/****************************************************************************
- * Name: lan865x_set_filter_slot
- *
- * Description:
- *   Set the provided MAC address filter slot number with the provided MAC
- *   address in a way that the given MAC address passes the filter.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *   mac  - pointer to the array representing the MAC address
- *   slot - the number of the slot in the MAC-PHY (accorging to datasheet)
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_set_filter_slot(FAR struct lan865x_driver_s *priv,
-                                   FAR const uint8_t *mac,
-                                   int slot)
+static int
+lan865x_ncfgr(struct lan865x *sc, bool promisc)
 {
-  FAR struct oa_tc6_driver_s *dev = &priv->oa_tc6_dev;
-  uint32_t regval;
-
-  /* Write to the MAC-PHY */
-
-  regval =   (mac[3] << 24)
-           | (mac[2] << 16)
-           | (mac[1] << 8)
-           | (mac[0]);
-
-  if (oa_tc6_write_reg(dev, LAN865X_MAC_SAB_REGID(slot), regval))
-    {
-      nerr("Error: Error during SPI transmission\n");
-      return ERROR;
-    }
-
-  regval =   (mac[5] << 8)
-           | (mac[4]);
-
-  if (oa_tc6_write_reg(dev, LAN865X_MAC_SAT_REGID(slot), regval))
-    {
-      nerr("Error: Error during SPI transmission\n");
-      return ERROR;
-    }
-
-  return OK;
+	return (oa_tc6_rmw(sc->tc, LAN865X_MAC_NCFGR, LAN865X_NCFGR_CLEAR,
+	    LAN865X_NCFGR_SET | (promisc ? LAN865X_MAC_NCFGR_CAF : 0)));
 }
 
-/****************************************************************************
- * Name: lan865x_indirect_read
- *
- * Description:
- *   Microchip's proprietary configuration mechanism defined in the AN1760
- *   appnote.
- *   Note: The interface will probably work even without using
- *   this mechanism.
- *
- * Input Parameters:
- *   priv   - pointer to the driver-specific state structure
- *   addr   - as defined in the AN1760
- *   mask   - as defined in the AN1760
- *   regval - corresponds to the return value from the AN1760
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_indirect_read(FAR struct lan865x_driver_s *priv,
-                                 uint8_t addr, uint8_t mask,
-                                 FAR uint8_t *regval)
+/*
+ * The MAC is configured with transmit and receive off (DS 6.5.1.1), then
+ * the address filter is set.
+ */
+static int
+lan865x_mac_setup(struct lan865x *sc)
 {
-  FAR struct oa_tc6_driver_s *dev = &priv->oa_tc6_dev;
-  uint32_t regval32;
-  int err;
+	int error;
 
-  err = oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00d8), addr);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00da), 0x2);
-  err |= oa_tc6_read_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00d9), &regval32);
-  *regval = (uint8_t)regval32 & mask;
-  if (err)
-    {
-      return ERROR;
-    }
-
-  return OK;
+	error = oa_tc6_write(sc->tc, LAN865X_MAC_NCR, 0);
+	if (error == 0)
+		error = lan865x_ncfgr(sc, sc->cfg.promisc);
+	if (error == 0)
+		error = oa_tc6_write(sc->tc, LAN865X_MAC_HRB, 0xffffffffu);
+	if (error == 0)
+		error = oa_tc6_write(sc->tc, LAN865X_MAC_HRT, 0xffffffffu);
+	if (error == 0)
+		error = lan865x_write_slot(sc, LAN865X_MAC_SLOT, sc->cfg.mac);
+	return (error);
 }
 
-/****************************************************************************
- * Name: lan865x_config
- *
- * Description:
- *   Implementation of the OA_TC6_ACTION_CONFIG for the LAN865x.
- *   Perform the configuration as specified in the AN1760 appnote.
- *   Disable address filtering if the promiscuous mode is desired.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_config(FAR struct lan865x_driver_s *priv)
+static int
+lan865x_ncr(struct lan865x *sc, bool on)
 {
-  FAR struct oa_tc6_driver_s *dev = &priv->oa_tc6_dev;
-
-  /* AN1760 appnote variables */
-
-  int err;
-  uint8_t value1;
-  uint8_t value2;
-  int8_t offset1;
-  int8_t offset2;
-  uint16_t cfgparam1;
-  uint16_t cfgparam2;
-
-  ninfo("Info: Configuring LAN865x\n");
-
-  /* Perform the configuration procedure as outlined in the AN1760 appnote */
-
-  err = lan865x_indirect_read(priv, 0x04, 0x1f, &value1);
-  if ((value1 & 0x10) != 0)
-    {
-      offset1 = (int8_t) ((uint8_t)value1 - 0x20);
-    }
-  else
-    {
-      offset1 = (int8_t) value1;
-    }
-
-  err |= lan865x_indirect_read(priv, 0x08, 0x1f, &value2);
-  if ((value2 & 0x10) != 0)
-    {
-      offset2 = (int8_t) ((uint8_t)value2 - 0x20);
-    }
-  else
-    {
-      offset2 = (int8_t) value2;
-    }
-
-  cfgparam1 =   (uint16_t) (((9 + offset1) & 0x3f) << 10)
-              | (uint16_t) (((14 + offset1) & 0x3f) << 4) | 0x03;
-  cfgparam2 = (uint16_t) (((40 + offset2) & 0x3f) << 10);
-
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00d0), 0x3f31);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00e0), 0xc000);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0084), cfgparam1);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x008a), cfgparam2);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00e9), 0x9e50);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00f5), 0x1cf8);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00f4), 0xc020);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00f8), 0xb900);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x00f9), 0x4e53);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0081), 0x0080);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0091), 0x9660);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x1, 0x0077), 0x0028);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0043), 0x00ff);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0044), 0xffff);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0045), 0x0000);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0053), 0x00ff);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0054), 0xffff);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0055), 0x0000);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0040), 0x0002);
-  err |= oa_tc6_write_reg(dev, OA_TC6_MAKE_REGID(0x4, 0x0050), 0x0002);
-
-  if (err)
-    {
-      return ERROR;
-    }
-
-  /* End of AN1760 appnote */
-
-  if (lan865x_refresh_mac_filter(priv))
-    {
-      return ERROR;
-    }
-
-#ifdef CONFIG_NET_PROMISCUOUS
-  /* Disable MAC address filtering if promiscuous,
-   * use read-modify-write so reserved bits are not overridden
-   */
-
-  if (oa_tc6_set_clear_bits(dev, LAN865X_MAC_NCFGR_REGID,
-                            1 << LAN865X_MAC_NCFGR_CAF_POS, 0))
-    {
-      return ERROR;
-    }
-#endif
-
-  return OK;
+	return (oa_tc6_write(sc->tc, LAN865X_MAC_NCR,
+	    on ? LAN865X_MAC_NCR_TXEN | LAN865X_MAC_NCR_RXEN : 0));
 }
 
-/****************************************************************************
- * Name: lan865x_enable
- *
- * Description:
- *   Implementation of the OA_TC6_ACTION_ENABLE for the LAN865x.
- *   Enable RX and TX on the MAC level.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_enable(FAR struct lan865x_driver_s *priv)
+/*
+ * The start-up of DS 4.1.2: reset, then everything the host configures
+ * before it sets SYNC. Protection, if asked for, goes on first, so that
+ * every write after it is protected. With SYNC set the chip takes and
+ * sends frames once the MAC is on (DS 6.5.1.4, 6.5.1.5).
+ */
+int
+lan865x_reinit(struct lan865x *sc)
 {
-  FAR struct oa_tc6_driver_s *dev = &priv->oa_tc6_dev;
+	struct oa_tc6 *tc;
+	int error;
 
-  uint32_t setbits;
+	tc = sc->tc;
+	error = oa_tc6_pin_reset(tc, LAN865X_RESET_ASSERT_US);
+	if (error != 0)
+		return (error);
+	error = lan865x_identify(sc);
+	if (error != 0)
+		return (error);
+	if (sc->cfg.protect) {
+		error = oa_tc6_set_protected(tc, true);
+		if (error != 0)
+			return (error);
+	}
+	error = lan865x_mac_setup(sc);
+	if (error != 0)
+		return (error);
 
-  ninfo("Info: Enabling LAN865x MAC TX and RX\n");
-
-  /* Enable MAC TX, RX */
-
-  setbits =   (1 << LAN865X_MAC_NCR_TXEN_POS)
-            | (1 << LAN865X_MAC_NCR_RXEN_POS);
-
-  if (oa_tc6_set_clear_bits(dev, LAN865X_MAC_NCR_REGID, setbits, 0))
-    {
-      return ERROR;
-    }
-
-  return OK;
+	error = oa_tc6_write(tc, OA_TC6_IMASK0,
+	    LAN865X_IMASK0 & ~(sc->cfg.protect ? OA_TC6_IMASK0_CDPEM : 0));
+	if (error == 0)
+		error = oa_tc6_write(tc, OA_TC6_IMASK1, LAN865X_IMASK1);
+	if (error == 0)
+		error = oa_tc6_write(tc, OA_TC6_CONFIG0,
+		    LAN865X_CONFIG0 |
+			(sc->cfg.protect ? OA_TC6_CONFIG0_PROTE : 0));
+	if (error == 0 && sc->enabled)
+		error = lan865x_ncr(sc, true);
+	return (error);
 }
 
-/****************************************************************************
- * Name: lan865x_disable
- *
- * Description:
- *   Implementation of the OA_TC6_ACTION_DISABLE for the LAN865x.
- *   Disable RX and TX on the MAC level.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_disable(FAR struct lan865x_driver_s *priv)
+int
+lan865x_attach(struct lan865x *sc, struct oa_tc6 *tc,
+    const struct lan865x_cfg *cfg)
 {
-  FAR struct oa_tc6_driver_s *dev = &priv->oa_tc6_dev;
-
-  uint32_t clearbits;
-
-  ninfo("Info: Disabling LAN865x MAC TX and RX\n");
-
-  /* Enable MAC TX, RX */
-
-  clearbits =   (1 << LAN865X_MAC_NCR_TXEN_POS)
-              | (1 << LAN865X_MAC_NCR_RXEN_POS);
-
-  if (oa_tc6_set_clear_bits(dev, LAN865X_MAC_NCR_REGID, 0, clearbits))
-    {
-      return ERROR;
-    }
-
-  return OK;
+	if (sc == NULL || tc == NULL || cfg == NULL)
+		return (EINVAL);
+	memset(sc, 0, sizeof(*sc));
+	sc->tc = tc;
+	sc->cfg = *cfg;
+	return (lan865x_reinit(sc));
 }
 
-/****************************************************************************
- * Name: lan865x_action
- *
- * Description:
- *   OA-generic driver callback.
- *   Perform the operation defined by the action argument if applicable.
- *
- * Input Parameters:
- *   priv   - pointer to the driver-specific state structure
- *   action - the code of the operation to perform
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_action(FAR struct oa_tc6_driver_s *dev,
-                          enum oa_tc6_action_e action)
+int
+lan865x_enable(struct lan865x *sc, bool on)
 {
-  FAR struct lan865x_driver_s *priv = (FAR struct lan865x_driver_s *)dev;
+	int error;
 
-  switch (action)
-    {
-      case OA_TC6_ACTION_CONFIG:
-          return lan865x_config(priv);
-
-      case OA_TC6_ACTION_ENABLE:
-          return lan865x_enable(priv);
-
-      case OA_TC6_ACTION_DISABLE:
-          return lan865x_disable(priv);
-
-      case OA_TC6_ACTION_EXST:
-          break;
-
-      default:
-          nerr("Error: Unknown OA-TC6 lower action number\n");
-          return ERROR;
-    }
-
-  return OK;
+	error = lan865x_ncr(sc, on);
+	if (error == 0)
+		sc->enabled = on;
+	return (error);
 }
 
-/****************************************************************************
- * Name: lan865x_addmac
- *
- * Description:
- *   OA-generic driver callback.
- *   Set the MAC address filter in a way that the given MAC address passes
- *   the filter.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *   mac  - pointer to the array representing the MAC address
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_addmac(FAR struct oa_tc6_driver_s *dev,
-                          FAR const uint8_t *mac)
+int
+lan865x_set_mac(struct lan865x *sc, const uint8_t mac[LAN865X_MAC_LEN])
 {
-  FAR struct lan865x_driver_s *priv = (FAR struct lan865x_driver_s *)dev;
-  uint8_t active = priv->filter.active;
-  int i;
+	int error;
 
-  /* Check if there is a free slot in the filter */
-
-  if (active == LAN865X_ADDR_FILTER_FULL)
-    {
-      nerr("Error: The address filter is already full\n");
-      return -EINVAL;
-    }
-
-  /* Check if the addr is already included */
-
-  for (i = 0; i < LAN865X_ADDR_FILTER_SLOTS; i++)
-    {
-      if (((active >> i) & 1) && memcmp(priv->filter.addrs[i], mac, 6) == 0)
-        {
-          nwarn("Warning: The provided address is already in the slot %d "
-                "of the filter\n", i + 1);
-          return OK;
-        }
-    }
-
-  /* Find the first free slot */
-
-  for (i = 0; i < LAN865X_ADDR_FILTER_SLOTS; i++)
-    {
-      if (((active >> i) & 1) == 0)
-        {
-          break;
-        }
-    }
-
-  /* Must write address register (i + 1) as in the case of LAN865x
-   * the MAC address filter registers are numbered from 1
-   */
-
-  if (lan865x_set_filter_slot(priv, mac, i + 1))
-    {
-      nerr("Error: Error setting filter slot\n");
-      return -EIO;
-    }
-
-  /* Update the filter structure */
-
-  memcpy(priv->filter.addrs[i], mac, 6);
-  active |= 1 << i;
-  priv->filter.active = active;
-
-  ninfo("Info: Adding new MAC address to the filter slot %d OK\n", i + 1);
-
-  return OK;
+	error = lan865x_write_slot(sc, LAN865X_MAC_SLOT, mac);
+	if (error == 0)
+		memcpy(sc->cfg.mac, mac, LAN865X_MAC_LEN);
+	return (error);
 }
 
-/****************************************************************************
- * Name: lan865x_rmmac
- *
- * Description:
- *   OA-generic driver callback.
- *   Remove the given MAC address from the MAC address filter.
- *
- * Input Parameters:
- *   priv - pointer to the driver-specific state structure
- *   mac  - pointer to the array representing the MAC address
- *
- * Returned Value:
- *   On success OK is returned, otherwise ERROR is returned.
- *
- ****************************************************************************/
-
-static int lan865x_rmmac(FAR struct oa_tc6_driver_s *dev,
-                         FAR const uint8_t *mac)
+/* MAC_NCFGR changes only while transmit and receive are off (DS 6.5.1.1). */
+int
+lan865x_set_promisc(struct lan865x *sc, bool on)
 {
-  FAR struct lan865x_driver_s *priv = (FAR struct lan865x_driver_s *)dev;
-  uint8_t active = priv->filter.active;
-  int i;
+	int error;
 
-  for (i = 0; i < LAN865X_ADDR_FILTER_SLOTS; i++)
-    {
-      if (((active >> i) & 1) && memcmp(priv->filter.addrs[i], mac, 6) == 0)
-        {
-          break;
-        }
-
-      if (i == LAN865X_ADDR_FILTER_SLOTS - 1)
-        {
-          nwarn("Warning: The address is not present in the filter\n");
-          return OK;
-        }
-    }
-
-  /* Filter is disabled by writing the appropriate MAC_SAB register */
-
-  if (oa_tc6_write_reg(dev, LAN865X_MAC_SAB_REGID(i + 1), 0))
-    {
-      nerr("Error: Error during SPI transmission\n");
-      return -EIO;
-    }
-
-  /* Update the filter structure */
-
-  active &= ~(1 << i);
-  priv->filter.active = active;
-
-  ninfo("Info: Removing the MAC address from the filter slot %d OK\n",
-        i + 1);
-
-  return OK;
+	error = 0;
+	if (sc->enabled)
+		error = lan865x_ncr(sc, false);
+	if (error == 0)
+		error = lan865x_ncfgr(sc, on);
+	if (error == 0)
+		sc->cfg.promisc = on;
+	if (sc->enabled) {
+		if (error == 0)
+			error = lan865x_ncr(sc, true);
+		else
+			(void)lan865x_ncr(sc, true);
+	}
+	return (error);
 }
 
-#ifdef CONFIG_NETDEV_IOCTL
-static int lan865x_ioctl(FAR struct oa_tc6_driver_s *dev, int cmd,
-                         unsigned long arg)
+/*
+ * OA_STATUS0 and OA_STATUS1 are read together and written back with the
+ * bits that were set, which clears exactly those (W1C, DS 11.1.6, 11.1.7);
+ * a bit set in between stays for the next EXST. PHYINT and SEV are
+ * read-only and ignore the write.
+ */
+int
+lan865x_handle_exst(struct lan865x *sc, bool *reinit)
 {
-  return OA_TC6_IOCTL_CMD_NOT_IMPLEMENTED;
+	struct lan865x_counters *c;
+	uint32_t st[2];
+	int error;
+
+	*reinit = false;
+	error = oa_tc6_read_n(sc->tc, OA_TC6_STATUS0, st, 2);
+	if (error != 0)
+		return (error);
+	if (st[0] == 0 && st[1] == 0)
+		return (0);
+	error = oa_tc6_write_n(sc->tc, OA_TC6_STATUS0, st, 2);
+	if (error != 0)
+		return (error);
+
+	c = &sc->cnt;
+	c->txpe += (st[0] & OA_TC6_STATUS0_TXPE) != 0;
+	c->txboe += (st[0] & OA_TC6_STATUS0_TXBOE) != 0;
+	c->txbue += (st[0] & OA_TC6_STATUS0_TXBUE) != 0;
+	c->rxboe += (st[0] & OA_TC6_STATUS0_RXBOE) != 0;
+	c->lofe += (st[0] & OA_TC6_STATUS0_LOFE) != 0;
+	c->hdre += (st[0] & OA_TC6_STATUS0_HDRE) != 0;
+	c->cdpe += (st[0] & OA_TC6_STATUS0_CDPE) != 0;
+	c->txfcse += (st[0] & OA_TC6_STATUS0_TXFCSE) != 0;
+	c->resets += (st[0] & OA_TC6_STATUS0_RESETC) != 0;
+	c->fatal += (st[1] & LAN865X_STATUS1_NEEDS_RESET) != 0;
+	c->uv18 += (st[1] & LAN865X_STATUS1_UV18) != 0;
+	c->ecc += (st[1] & LAN865X_STATUS1_ECC) != 0;
+	*reinit = (st[0] & OA_TC6_STATUS0_RESETC) != 0 ||
+	    (st[1] & LAN865X_STATUS1_NEEDS_RESET) != 0;
+	return (0);
 }
-#endif
 
-/****************************************************************************
- * Public Functions
- ****************************************************************************/
-
-/****************************************************************************
- * Name: lan865x_initialize
- *
- * Description:
- *   Initialize and register the OA-TC6 and the LAN865x drivers.
- *   This function is called by the oa_tc6_initialize upon detecting
- *   the LAN865x MAC-PHY on the SPI, but it also may be called directly from
- *   the board level code.
- *
- * Input Parameters:
- *   spi    - pointer to the initialized SPI interface
- *   config - pointer to the initialized MAC-PHY configuration
- *
- * Returned Value:
- *   On success OK is returned, otherwise negated errno is returned.
- *
- ****************************************************************************/
-
-int lan865x_initialize(FAR struct spi_dev_s *spi,
-                       FAR const struct oa_tc6_config_s *config)
+/* 10BASE-T1S has no link pulses: a configured chip is all there is. */
+int
+lan865x_link_up(struct lan865x *sc, bool *up)
 {
-  FAR struct lan865x_driver_s *priv;
-  FAR struct oa_tc6_driver_s *dev;
-  int retval;
+	uint32_t v;
+	int error;
 
-  priv = kmm_zalloc(sizeof(*priv));
-  if (priv == NULL)
-    {
-      nerr("Error: Could not allocate memory for lan865x_driver_s priv\n");
-      return -ENOMEM;
-    }
+	error = oa_tc6_read(sc->tc, OA_TC6_CONFIG0, &v);
+	if (error != 0)
+		return (error);
+	*up = (v & OA_TC6_CONFIG0_SYNC) != 0;
+	return (0);
+}
 
-  dev = &priv->oa_tc6_dev;
-
-  /* Save the ops pointer */
-
-  dev->ops = &g_lan865x_ops;
-
-  retval = oa_tc6_common_init(dev, spi, config);
-  if (retval)
-    {
-      nerr("Error: OA-TC6 common initialization failed\n");
-      goto errout;
-    }
-
-  /* Init MAC address */
-
-  if (lan865x_init_mac_addr(priv))
-    {
-      nerr("Error: Initialization of the MAC address failed\n");
-      retval = -EIO;
-      goto errout;
-    }
-
-  /* Here do something with additional structure fields or with the device
-   * if needed
-   */
-
-  /* Register */
-
-  retval = oa_tc6_register(dev);
-  if (retval == OK)
-    {
-      ninfo("Info: Successfully registered OA-TC6 LAN865x network driver\n");
-      return OK;
-    }
-
-  nerr("Error: Registration of the OA-TC6 LAN865x driver failed: %d\n",
-       retval);
-
-errout:
-  kmm_free(priv);
-  return retval;
+void
+lan865x_get_counters(const struct lan865x *sc, struct lan865x_counters *cnt)
+{
+	*cnt = sc->cnt;
 }
