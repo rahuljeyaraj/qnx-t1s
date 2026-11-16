@@ -148,7 +148,8 @@ are dropped and counted, so none goes out late once it is back.
 the tests in `tests/` against the simulator. The expected header words in
 the tests were worked out from the TC6 specification separately from the
 code under test. CI runs the same tests with the address and
-undefined-behaviour sanitizers. See [build.md](build.md).
+undefined-behaviour sanitizers. See [build.md](build.md) and
+[testing.md](testing.md).
 
 ## Where the code comes from
 

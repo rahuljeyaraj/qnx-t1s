@@ -92,8 +92,20 @@ silicon revision; errors are logged with their `errno` value, at most a
 few lines per second.
 
 The interface counters (`netstat -in`) count frames sent and received,
-and frames lost (`Ierrs`, `Oerrs`, drops). The counters of the TC6
-protocol and of the chip's status registers are sysctls:
+and frames lost:
+
+| Counter | Counts |
+|---|---|
+| `Ierrs` | Received frames damaged or cut short: lost before their end, marked by the chip to drop, of a wrong length, or with a bad FCS |
+| `Idrop` | Receive buffer overflows in the chip (at least one frame each), and frames the stack had no room for |
+| `Oerrs` | Frames the chip refused (transmit protocol errors, transmit buffer overflows), frames given up after repeated SPI errors, and the frame being sent when the chip stopped answering |
+
+Frames dropped from the driver's transmit queue while the chip does not
+answer are counted as output queue drops. The first error of each kind
+the chip reports is logged, later ones at most a few times per second.
+
+The counters of the TC6 protocol and of the chip's status registers are
+sysctls:
 
 ```sh
 SOCK=/alt sysctl hw.lan865x.stats
@@ -103,6 +115,68 @@ SOCK=/alt sysctl hw.lan865x.version
 `hw.lan865x.stats` covers SPI errors, damaged headers and footers,
 frames restarted or given up, receive frames lost or dropped by the
 chip, buffer overflows and underflows, chip resets and internal errors.
+
+## When the chip resets or stops answering
+
+The driver keeps the interface and recovers by itself; each step is one
+log line, such as `lan865x0: UP -> REINIT: chip reset itself or asked
+for a reset`.
+
+- **The chip reset itself**, or reports an internal error after which
+  it needs a reset: the link goes down, the driver resets and configures
+  the chip again with the current settings (address, promiscuous mode,
+  PLCA), and the link comes back. The frame being sent is sent again.
+- **The chip stops answering** (three failed transfers in a row): the
+  link goes down and frames waiting to be sent are dropped. Every second
+  the driver sets the SPI mode again, in case another program changed
+  it, and reads the chip's version register; once the chip answers, it
+  is reset and configured again, and the link comes back.
+
+The interface can be set down or up meanwhile; the driver applies it
+when the chip is back. [architecture.md](architecture.md#interface-states)
+has the full state table.
+
+## Running under plms
+
+A crash inside the driver takes its io-sock instance down, but not the
+system's main network stack, if the driver runs in its own instance.
+QNX's process launcher and monitor, `plms`, can start that instance and
+start it again when it dies. A new io-sock instance has no addresses, so
+the component sets the address after each start:
+
+```
+component "t1s_sock" {
+    task "main" {
+        command = "/system/bin/io-sock"
+        args = "-o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so"
+        exec()
+    }
+    task "addr" {
+        command = "/system/bin/ifconfig"
+        args = "lan865x0 192.0.2.1/24 up"
+        env = ["SOCK=/alt"]
+        waitfor_pathname("/alt/dev/socket", 100, 5000)
+        exec_expect_exit(0, 5000)
+    }
+    task "recovery" {
+        repair = "RESTART"
+        max_tries = 5
+        wait_time = 500
+    }
+    start_sequence = ["main", "addr"]
+}
+```
+
+```sh
+plms -s t1s_sock /path/to/t1s.plms
+```
+
+Under plms, io-sock stays in the foreground, so plms watches the right
+process. When the instance dies, plms starts it again and runs `addr`
+again. Programs that had sockets in the old instance get errors on them
+(`Bad file descriptor`) and must open new ones. `plms` and its library
+`libplms.so.1` are part of the QNX SDP; copy them to the target if its
+image does not have them.
 
 ## Trying it without hardware
 
@@ -136,4 +210,6 @@ SOCK=/alt ping -c 5 192.0.2.2
 The pings are answered, and `SOCK=/alt netstat -in` shows the frames.
 The simulator does not model timing, so it says nothing about how the
 driver performs on the real chip. A `SIM=1` build still drives the real
-chip with `hw.lan865x.backend="spi"`.
+chip with `hw.lan865x.backend="spi"`. Its fault switches, which make the
+simulated chip reset itself or stop answering, are described in
+[testing.md](testing.md).

@@ -55,5 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first of each kind always, later ones at most a few per second.
   Frames lost to a full receive buffer in the chip count as input queue
   drops.
+- `docs/testing.md`: the host tests, the simulator's fault switches and
+  the checks to run on the target. `docs/usage.md` describes running the
+  driver under plms, which restarts its io-sock instance if it dies.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

@@ -38,7 +38,9 @@ source only.
 ## Usage
 
 See [docs/usage.md](docs/usage.md): the configuration file, loading the
-driver into io-sock, and trying it without hardware.
+driver into io-sock, running it under plms, and trying it without
+hardware. [docs/testing.md](docs/testing.md) describes the host tests,
+the simulator's fault switches and the checks on the target.
 
 ## Licence
 
