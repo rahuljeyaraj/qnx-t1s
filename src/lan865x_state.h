@@ -19,6 +19,10 @@
  * The interface can be set up or down in any state; REINIT and RECOVERY
  * remember it and end in UP or DOWN accordingly.
  *
+ * The same goes for the error counters: which counters of the core and
+ * the chip layer feed which interface counter, and which chip events
+ * are logged.
+ *
  * Plain C99 with no OS headers, so the host tests can build it. Not
  * thread-safe: the glue calls it under its lock.
  */
@@ -27,6 +31,10 @@
 #define LAN865X_STATE_H
 
 #include <stdbool.h>
+#include <stdint.h>
+
+#include "lan865x.h"
+#include "oa_tc6.h"
 
 enum lan865x_state {
 	LAN865X_ST_DETACHED,
@@ -97,5 +105,40 @@ bool lan865x_sm_running(const struct lan865x_sm *sm);
 /* Names for log lines: "UP", and "chip configured again". */
 const char *lan865x_state_name(enum lan865x_state st);
 const char *lan865x_event_text(enum lan865x_event ev);
+
+/*
+ * Frames lost so far, as the interface counters count them:
+ *   ierrors  received damaged or cut short: lost before their end, marked
+ *            to drop by the chip, of a wrong length, or with a bad FCS
+ *   iqdrops  the chip had no room for them (RXBOE, TC6 7.3.8.2)
+ *   oerrors  the chip dropped them on the way out (TXPE, TXBOE)
+ * The glue adds the growth of each total to its interface counter.
+ */
+struct lan865x_if_errors {
+	uint32_t ierrors;
+	uint32_t iqdrops;
+	uint32_t oerrors;
+};
+
+void lan865x_if_errors(const struct oa_tc6_counters *tc,
+    const struct lan865x_counters *chip, struct lan865x_if_errors *e);
+
+/*
+ * Chip events worth a log line: the extended status errors (TC6 9.2.8;
+ * data sheet 11.1.6, 11.1.7). A reset is not among them; the state
+ * machine reports it.
+ */
+#define LAN865X_CHIP_EVENTS 11
+
+/*
+ * Bit i is set if event i happened between the snapshots old and cur.
+ */
+unsigned int lan865x_chip_events(const struct lan865x_counters *old,
+    const struct lan865x_counters *cur);
+
+/* Event i: "a receive buffer overflow", and its count in c. */
+const char *lan865x_chip_event_text(unsigned int i);
+uint32_t lan865x_chip_event_count(const struct lan865x_counters *c,
+    unsigned int i);
 
 #endif /* LAN865X_STATE_H */

@@ -230,9 +230,10 @@ struct lan865x_softc {
 	bool sc_tx_mcast; /* and whether it is multicast */
 	struct timeval sc_err_last;
 	int sc_err_pps;
-	/* Counter values already added to the interface counters. */
-	uint32_t sc_ierr_seen;
-	uint32_t sc_oerr_seen;
+	/* Totals already added to the interface counters, and logged. */
+	struct lan865x_if_errors sc_errs_seen;
+	struct lan865x_counters sc_chip_seen;
+	unsigned int sc_chip_logged; /* chip events logged at least once */
 	uint8_t sc_txbuf[OA_TC6_TX_FRAME_MAX];
 
 	/* Written by the worker only. */
@@ -1015,31 +1016,52 @@ lan865x_rx_frame(void *arg, const uint8_t *buf, size_t len)
 	if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
 }
 
+/* Adds the growth of a total since the last pass to an interface counter. */
+static void
+lan865x_add_counter(if_t ifp, ift_counter cnt, uint32_t now, uint32_t *seen)
+{
+	if (now != *seen)
+		if_inc_counter(ifp, cnt, (int64_t)(uint32_t)(now - *seen));
+	*seen = now;
+}
+
 /*
- * Copies the counters for the sysctls, and adds the frames the core and
- * the chip lost since the last call to the interface error counters.
- * sc_mtx held.
+ * Copies the counters for the sysctls, adds the frames the core and the
+ * chip lost since the last call to the interface counters, and logs the
+ * chip's error events: the first of each kind always, later ones within
+ * the error line budget. sc_mtx held.
  */
 static void
 lan865x_update_stats_locked(struct lan865x_softc *sc)
 {
 	struct oa_tc6_counters *t = &lan865x_stats.tc;
 	struct lan865x_counters *c = &lan865x_stats.chip;
-	uint32_t ierr, oerr;
+	if_t ifp = sc->sc_ifp;
+	struct lan865x_if_errors e;
+	unsigned int bit, i, ev;
 
 	oa_tc6_get_counters(&sc->sc_tc, t);
 	lan865x_get_counters(&sc->sc_chip, c);
-	ierr = t->rx_incomplete + t->rx_fd + t->rx_len_err + t->rx_fcs_err +
-	    c->rxboe;
-	oerr = c->txpe + c->txboe;
-	if (ierr != sc->sc_ierr_seen)
-		if_inc_counter(sc->sc_ifp, IFCOUNTER_IERRORS,
-		    (int64_t)(uint32_t)(ierr - sc->sc_ierr_seen));
-	if (oerr != sc->sc_oerr_seen)
-		if_inc_counter(sc->sc_ifp, IFCOUNTER_OERRORS,
-		    (int64_t)(uint32_t)(oerr - sc->sc_oerr_seen));
-	sc->sc_ierr_seen = ierr;
-	sc->sc_oerr_seen = oerr;
+	lan865x_if_errors(t, c, &e);
+	lan865x_add_counter(ifp, IFCOUNTER_IERRORS, e.ierrors,
+	    &sc->sc_errs_seen.ierrors);
+	lan865x_add_counter(ifp, IFCOUNTER_IQDROPS, e.iqdrops,
+	    &sc->sc_errs_seen.iqdrops);
+	lan865x_add_counter(ifp, IFCOUNTER_OERRORS, e.oerrors,
+	    &sc->sc_errs_seen.oerrors);
+
+	ev = lan865x_chip_events(&sc->sc_chip_seen, c);
+	for (i = 0; ev != 0 && i < LAN865X_CHIP_EVENTS; i++) {
+		bit = 1u << i;
+		if ((ev & bit) == 0)
+			continue;
+		if ((sc->sc_chip_logged & bit) == 0 || lan865x_err_ok(sc))
+			if_printf(ifp, "chip reported %s (%u so far)\n",
+			    lan865x_chip_event_text(i),
+			    (unsigned int)lan865x_chip_event_count(c, i));
+		sc->sc_chip_logged |= bit;
+	}
+	sc->sc_chip_seen = *c;
 }
 
 /*

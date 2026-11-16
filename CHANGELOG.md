@@ -51,5 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   driver built with `make SIM=1` has `hw.lan865x.sim.*` sysctls that
   make the simulated chip reset, fall silent, flip bits on MISO, receive
   a burst of frames or lose an interrupt.
+- Error events the chip reports in its extended status are logged: the
+  first of each kind always, later ones at most a few per second.
+  Frames lost to a full receive buffer in the chip count as input queue
+  drops.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

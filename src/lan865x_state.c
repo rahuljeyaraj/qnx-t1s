@@ -4,7 +4,8 @@
  */
 
 /*
- * Interface state machine of the io-sock glue; see lan865x_state.h.
+ * Interface state machine and counter mapping of the io-sock glue; see
+ * lan865x_state.h.
  *
  * The rules behind the table:
  * - The link goes down whenever UP is left, and comes back only through
@@ -19,6 +20,8 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 #include "lan865x_state.h"
 
@@ -187,4 +190,74 @@ lan865x_event_text(enum lan865x_event ev)
 		return ("configuring the chip failed");
 	}
 	return ("?");
+}
+
+void
+lan865x_if_errors(const struct oa_tc6_counters *tc,
+    const struct lan865x_counters *chip, struct lan865x_if_errors *e)
+{
+	e->ierrors = tc->rx_incomplete + tc->rx_fd + tc->rx_len_err +
+	    tc->rx_fcs_err;
+	e->iqdrops = chip->rxboe;
+	e->oerrors = chip->txpe + chip->txboe;
+}
+
+/*
+ * TXPE means the driver broke the chunk rules and TXBUE should not
+ * happen without cut-through, which the driver does not use; both are
+ * logged so that such a bug shows.
+ */
+static const struct {
+	const char *text;
+	size_t off;
+} lan865x_chip_event_tab[LAN865X_CHIP_EVENTS] = {
+	{ "a transmit protocol error",
+	    offsetof(struct lan865x_counters, txpe) },
+	{ "a transmit buffer overflow",
+	    offsetof(struct lan865x_counters, txboe) },
+	{ "a transmit buffer underflow",
+	    offsetof(struct lan865x_counters, txbue) },
+	{ "a receive buffer overflow",
+	    offsetof(struct lan865x_counters, rxboe) },
+	{ "a loss of framing on SPI", offsetof(struct lan865x_counters, lofe) },
+	{ "a header parity error", offsetof(struct lan865x_counters, hdre) },
+	{ "a protected control data error",
+	    offsetof(struct lan865x_counters, cdpe) },
+	{ "a transmit FCS error", offsetof(struct lan865x_counters, txfcse) },
+	{ "an internal error", offsetof(struct lan865x_counters, fatal) },
+	{ "a 1.8 V under-voltage", offsetof(struct lan865x_counters, uv18) },
+	{ "a memory ECC error", offsetof(struct lan865x_counters, ecc) },
+};
+
+uint32_t
+lan865x_chip_event_count(const struct lan865x_counters *c, unsigned int i)
+{
+	uint32_t v;
+
+	if (i >= LAN865X_CHIP_EVENTS)
+		return (0);
+	memcpy(&v, (const char *)c + lan865x_chip_event_tab[i].off, sizeof(v));
+	return (v);
+}
+
+const char *
+lan865x_chip_event_text(unsigned int i)
+{
+	if (i >= LAN865X_CHIP_EVENTS)
+		return ("?");
+	return (lan865x_chip_event_tab[i].text);
+}
+
+unsigned int
+lan865x_chip_events(const struct lan865x_counters *old,
+    const struct lan865x_counters *cur)
+{
+	unsigned int i, mask;
+
+	mask = 0;
+	for (i = 0; i < LAN865X_CHIP_EVENTS; i++)
+		if (lan865x_chip_event_count(cur, i) !=
+		    lan865x_chip_event_count(old, i))
+			mask |= 1u << i;
+	return (mask);
 }
