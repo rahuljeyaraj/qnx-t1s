@@ -187,13 +187,16 @@ struct lan865x_conf {
 
 /*
  * The PLCA values are the chip's reset values (LAN8650/1 data sheet
- * 11.5.59, 11.5.61, 11.5.62). 15 MHz is the lowest SPI clock every TC6
- * MAC-PHY must support (TC6 6.2). The MAC address is a locally
- * administered one, because the chip has no factory address.
+ * 11.5.59, 11.5.61, 11.5.62). The SPI clock leaves the host time to
+ * sample MISO: the chip drives SDO up to 21 ns after a falling SCLK
+ * edge (data sheet 9.6.4, Table 9-9) and the host samples it half a
+ * period later, 25 ns at 20 MHz but only 20 ns at 25 MHz. The MAC
+ * address is a locally administered one, because the chip has no
+ * factory address.
  */
 static const struct lan865x_conf lan865x_conf_default = {
 	.spi = "/dev/io-spi/spi0/dev1",
-	.spi_hz = 15000000,
+	.spi_hz = 20000000,
 	.irq_gpio = 6,
 	.reset_gpio = 5,
 	.cs_gpio = -1,

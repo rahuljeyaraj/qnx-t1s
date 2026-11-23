@@ -15,7 +15,7 @@
 hw.lan865x.spi="/dev/io-spi/spi0/dev1"
 
 # SPI clock in Hz. The LAN8650/1 accepts up to 25 MHz.
-hw.lan865x.spi_hz="15000000"
+hw.lan865x.spi_hz="20000000"
 
 # GPIO numbers of the chip's IRQ_N and RESET_N pins.
 hw.lan865x.irq_gpio="6"

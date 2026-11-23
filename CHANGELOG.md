@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a GPIO, with a set-up time before the first clock edge, for SPI
   drivers that cannot give the chip one. The default, `-1`, leaves chip
   select to the SPI controller.
+- The SPI clock, `hw.lan865x.spi_hz`, defaults to 20 MHz. Faster clocks
+  up to the chip's 25 MHz leave the host less time to sample MISO than
+  the chip's output delay allows (LAN8650/1 data sheet, Table 9-9).
 - `docs/testing.md`: the host tests, the simulator's fault switches and
   the checks to run on the target. `docs/usage.md` describes running the
   driver under plms, which restarts its io-sock instance if it dies.
