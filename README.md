@@ -13,21 +13,23 @@ target board is the Raspberry Pi 4 Model B.
 ## Status
 
 Early development. The driver runs inside io-sock and passes traffic
-with the simulated chip; it has not been tested with LAN8651 hardware
-yet. Options, interface names and the source layout will change without
-notice until the first release.
+on a 10BASE-T1S bus with a LAN8651, with PLCA on and off, and recovers
+by itself when the chip resets or a bus wire is disconnected. There is
+no release yet. Options, interface names and the source layout will
+change without notice until the first release.
 
-## Planned supported hardware
+## Supported hardware
 
-| Part | Planned support |
+| Part | Supported |
 |---|---|
 | Board | Raspberry Pi 4 Model B |
 | OS | QNX Software Development Platform (SDP) 8.0 with io-sock |
 | MAC-PHY | Microchip LAN8651 on SPI |
 | Module | MikroElektronika Two-Wire ETH Click (MIKROE-5543) |
 
-Nothing in this table is tested yet. The table will list the SDP version
-and BSP build each release was tested with.
+Tested with: SDP 8.0, Raspberry Pi 4 BSP build 837, LAN8651 silicon B1
+(DEVID revision 2). Wiring and bus set-up:
+[docs/hardware-setup.md](docs/hardware-setup.md).
 
 ## Building
 

@@ -65,5 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/testing.md`: the host tests, the simulator's fault switches and
   the checks to run on the target. `docs/usage.md` describes running the
   driver under plms, which restarts its io-sock instance if it dies.
+- `docs/hardware-setup.md` describes wiring the Two-Wire ETH Click to the
+  Raspberry Pi 4, terminating the 10BASE-T1S bus, and the values
+  `t1s-spi-check regs` reads from a LAN8651 B1. `docs/testing.md` adds
+  the chip reset and bus wire checks on hardware.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main

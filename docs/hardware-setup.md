@@ -6,10 +6,11 @@ SPDX-License-Identifier: Apache-2.0
 # Hardware setup
 
 The driver talks to the LAN8651 over SPI and uses two GPIO pins: RESET_N
-to reset the chip and IRQ_N for its interrupt. This page describes the
-Raspberry Pi 4 Model B wiring, a self-test with two jumper wires that
-checks the Pi side before the MAC-PHY is connected, and the check tool,
-`t1s-spi-check`.
+to reset the chip and IRQ_N for its interrupt. This page describes how
+to wire a MikroElektronika Two-Wire ETH Click (MIKROE-5543) to a
+Raspberry Pi 4 Model B, the 10BASE-T1S bus, a self-test with two jumper
+wires that checks the Pi side before the MAC-PHY is connected, and the
+check tool, `t1s-spi-check`.
 
 ## Wiring
 
@@ -18,18 +19,49 @@ The MAC-PHY sits on SPI0 with chip select CE1, which io-spi presents as
 [SPI driver](#spi-driver) for the chip select set-up time the MAC-PHY
 needs.
 
-| Signal | Pi header pin | GPIO |
-|---|---|---|
-| SCLK | 23 | GPIO11 |
-| MOSI | 19 | GPIO10 |
-| MISO | 21 | GPIO9 |
-| CS (CE1) | 26 | GPIO7 |
-| IRQ_N (active low) | 31 | GPIO6 |
-| RESET_N (active low) | 29 | GPIO5 |
-| 3V3 | 1 | |
-| GND | 6 | |
+| Signal | Click pin | Pi header pin | GPIO |
+|---|---|---|---|
+| SCLK | SCK | 23 | GPIO11 |
+| MOSI | SDI | 19 | GPIO10 |
+| MISO | SDO | 21 | GPIO9 |
+| CS (CE1) | CS | 26 | GPIO7 |
+| IRQ_N (active low) | INT | 31 | GPIO6 |
+| RESET_N (active low) | RST | 29 | GPIO5 |
+| 3V3 | 3V3 | 1 | |
+| GND | GND | 6 | |
 
 Turn the Pi off before changing any wires.
+
+Notes on the Click (schematic v1.02):
+
+- It runs entirely from the 3V3 pin and has no voltage jumper. Leave its
+  5V pin unconnected.
+- The pin marked INH (mikroBUS AN) is the chip's inhibit output, not its
+  interrupt. IRQ_N is the INT pin.
+- RST also selects where CS goes: while RST is low, CS reaches the
+  board's ID chip instead of the LAN8651. SPI therefore reaches the
+  MAC-PHY only while RST is high, which is the case whenever the driver
+  is not resetting the chip.
+- INT and RST have pull-up resistors on the board.
+
+## The 10BASE-T1S bus
+
+All nodes share one pair of wires. Connect the Click's two bus
+terminals to the same two lines on every other node, without crossing
+them. A twisted pair, such as one pair from a network cable, is the
+right cable; for a short test bus on the bench two plain wires also
+work.
+
+The bus needs a terminator at each of its two ends. On the Click, the
+two jumpers marked TERM (J1 and J2) together form the terminator. Fit
+both on the two nodes at the ends of the bus and remove both on any
+node in between. Never fit only one of them.
+
+With PLCA (`hw.lan865x.plca_id` below 255), exactly one node on the bus
+is the coordinator, ID 0, and every other node has its own ID from 1
+up; see [usage.md](usage.md#settings). A follower reports its link down
+until the coordinator runs. With PLCA off the nodes share the bus with
+CSMA/CD; make the same choice on every node.
 
 ## What the Pi must run
 
@@ -141,3 +173,25 @@ transfer shows as LOFE instead of HDRB.
 `regs` passes when IDVER reports TC6 version 1.1, DEVID names a LAN8650
 or LAN8651, and STATUS0 shows the reset as completed (RESETC). It cannot
 pass with the jumper wires in place.
+
+## First contact with the Click
+
+With the Click wired as above and the jumper wires removed, run
+`t1s-spi-check regs`. A Two-Wire ETH Click with LAN8651 silicon B1 gives
+these values:
+
+```
+pass: IDVER 0x00000011: TC6 version 1.1
+pass: PHYID 0x0007c1b4
+pass: DEVID 0x00086512: model 0x8651, revision 2
+pass: STATUS0 0x00000040: RESETC set
+```
+
+DEVID revision 2 is silicon B1; the driver logs the revision when it
+loads. If IRQ_N never arrives after the reset, check the INT wire (not
+INH). If a register read fails or gives other values, check 3V3, CS on
+CE1 and that MOSI and MISO are not swapped, and try again with
+`-f 1000000`.
+
+Then load the driver ([usage.md](usage.md)) and run the checks in
+[testing.md](testing.md#on-hardware) with a second node on the bus.

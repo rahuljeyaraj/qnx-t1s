@@ -103,5 +103,7 @@ load the normal build (`make`, `hw.lan865x.backend="spi"`) as in
 |---|---|
 | Load | The log names the chip and its silicon revision |
 | Load with nothing on SPI | The load fails with a log line naming the device; io-sock keeps running |
-| Ping a second node on the bus | Replies arrive; `netstat -in` shows no errors |
+| Ping a second node on the bus, with PLCA off and with PLCA on | Replies arrive; `netstat -in` shows no errors |
 | Receive a long TCP stream: a second node sends tens of MiB to `nc -l` in the driver's instance | The data arrives intact (the same SHA-256 on both ends) and `hw.lan865x.stats.rxboe` stays 0 |
+| Reset the chip during a ping (`ping -i 0.5`): as root, `echo off > /dev/gpio/5; echo on > /dev/gpio/5` pulses RESET_N | The log shows `UP -> REINIT` and `REINIT -> UP` without anything done by hand, and pings go on being answered |
+| Disconnect one bus wire at the Click for a few seconds during a ping, then connect it again | The link goes down and comes back up by itself (with PLCA on, once the coordinator is heard again); pings sent meanwhile are lost, the ones after are answered |

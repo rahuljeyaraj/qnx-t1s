@@ -6,5 +6,6 @@
 [codespell]
 # Licence texts are kept exactly as published; build/ is generated.
 skip = ./LICENSE,./LICENSES,./build
-# Names, not typos: FreeBSD's <sys/systm.h> and QNX's ure sample driver.
-ignore-words-list = systm,ure
+# Names, not typos: FreeBSD's <sys/systm.h>, QNX's ure sample driver and
+# the LAN8651's INH pin.
+ignore-words-list = systm,ure,inh
