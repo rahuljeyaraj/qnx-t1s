@@ -66,12 +66,13 @@ void lan865x_qnx_destroy(struct lan865x_qnx *q);
 
 /*
  * Opens the io-spi device at path (such as /dev/io-spi/spi0/dev1) and
- * sets SPI mode 0, 8-bit words, most significant bit first (TC6 7.1) at
+ * sets SPI mode 0, 32-bit words, most significant bit first (TC6 7.1) at
  * hz. io-spi accepts settings it cannot apply without an error, so the
  * settings are read back: if the mode differs, or the controller clock
  * is 0 or above hz, the device is closed again and EIO returned. *info,
  * if not NULL, gets what io-spi reported, also on EIO, so the caller can
- * log it. Transfers may be up to max_len bytes long. Called at attach.
+ * log it. Transfers may be up to max_len bytes long and must be a
+ * multiple of 4 bytes. Called at attach.
  */
 int lan865x_qnx_spi_open(struct lan865x_qnx *q, const char *path, uint32_t hz,
     size_t max_len, struct lan865x_qnx_spi_info *info);

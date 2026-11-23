@@ -104,3 +104,4 @@ load the normal build (`make`, `hw.lan865x.backend="spi"`) as in
 | Load | The log names the chip and its silicon revision |
 | Load with nothing on SPI | The load fails with a log line naming the device; io-sock keeps running |
 | Ping a second node on the bus | Replies arrive; `netstat -in` shows no errors |
+| Receive a long TCP stream: a second node sends tens of MiB to `nc -l` in the driver's instance | The data arrives intact (the same SHA-256 on both ends) and `hw.lan865x.stats.rxboe` stays 0 |

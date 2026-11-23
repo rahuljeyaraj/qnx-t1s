@@ -35,12 +35,19 @@
 #define LAN865X_QNX_GPIO_PATH "/dev/gpio/msg"
 
 /*
- * TC6 7.1: SPI mode 0 (CPOL 0, CPHA 0), most significant bit first. The
- * bytes go out in the order the core puts them in the buffer, so the
- * words are 8 bits wide.
+ * TC6 7.1: SPI mode 0 (CPOL 0, CPHA 0), most significant bit first.
+ *
+ * The words are 32 bits wide because spi-bcm2711, the Pi 4's io-spi
+ * driver, moves data by DMA only for 32-bit words (the BCM2711 DMA engine
+ * must make 32-bit accesses to the SPI FIFO); 8-bit words go through the
+ * FIFO from its interrupt thread. Received frames must leave the chip as
+ * fast as they arrive from the wire, or its receive buffer overflows
+ * (STATUS0.RXBOE), and that needs the DMA path. The bytes still go out in
+ * the order the core puts them in the buffer (each word's lowest-addressed
+ * byte first), and every TC6 transfer is a whole number of 32-bit words.
  */
-#define LAN865X_QNX_SPI_MODE                                         \
-	(SPI_MODE_WORD_WIDTH_8 | SPI_MODE_CPOL_0 | SPI_MODE_CPHA_0 | \
+#define LAN865X_QNX_SPI_MODE                                          \
+	(SPI_MODE_WORD_WIDTH_32 | SPI_MODE_CPOL_0 | SPI_MODE_CPHA_0 | \
 	    SPI_MODE_BODER_MSB)
 /* The mode bits that must read back as set; CS must be active low. */
 #define LAN865X_QNX_SPI_MODE_CHECK                                      \

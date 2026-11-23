@@ -39,7 +39,7 @@ Turn the Pi off before changing any wires.
   QNX Quick Start Target Image for the Pi 4, where both programs start
   at boot).
 
-The tool and the driver set the SPI mode (mode 0, 8-bit words, most
+The tool and the driver set the SPI mode (mode 0, 32-bit words, most
 significant bit first) and the clock themselves each time they open the
 device, so the `spi.conf` settings for `dev1` do not matter. io-spi keeps
 those settings after the device is closed, so other programs that use
@@ -83,8 +83,8 @@ t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] command
 | Command | Needs | What it checks |
 |---|---|---|
 | `info` | | Prints the device's current SPI settings and changes nothing |
-| `mode` | | Sets mode 0, 8-bit, MSB first and the clock, and reads them back |
-| `loopback` | pins 19 to 21 | Sends fixed and pseudo-random patterns of 1 to 4096 bytes and compares what comes back |
+| `mode` | | Sets mode 0, 32-bit, MSB first and the clock, and reads them back |
+| `loopback` | pins 19 to 21 | Sends fixed and pseudo-random patterns of 4 to 4096 bytes and compares what comes back |
 | `gpio` | pins 29 to 31 | Pulls GPIO5 low ten times: ten falling-edge events arrive from GPIO6, the levels read back, and rising edges send no event |
 | `events` | | The kick, stop and timer events the driver's worker thread waits for arrive |
 | `regs` | the MAC-PHY | Resets the chip with RESET_N, waits for IRQ_N, and reads IDVER, PHYID, DEVID and STATUS0 through the TC6 core |
@@ -97,7 +97,7 @@ t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] command
 | `-f` | `15000000` | Highest SPI clock in Hz. The clock set can be lower; `mode` prints it, and a clock above this one is an error |
 | `-r` | `5` | RESET_N GPIO |
 | `-i` | `6` | IRQ_N GPIO |
-| `-n` | | One more length for `loopback`, in bytes |
+| `-n` | | One more length for `loopback`, in bytes, a multiple of 4 |
 
 `regs` passes when IDVER reports TC6 version 1.1, DEVID names a LAN8650
 or LAN8651, and STATUS0 shows the reset as completed (RESETC). It cannot

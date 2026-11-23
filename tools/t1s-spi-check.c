@@ -35,8 +35,11 @@
 #define DEFAULT_RESET_PIN 5u
 #define DEFAULT_IRQ_PIN	  6u
 
-/* The loopback lengths: control and data transfer sizes, and a few more. */
-static const size_t loop_lens[] = { 1, 4, 12, 68, 272, 1088, 4096 };
+/*
+ * The loopback lengths: control and data transfer sizes, and a few more.
+ * With 32-bit words every length is a multiple of 4.
+ */
+static const size_t loop_lens[] = { 4, 12, 68, 272, 1088, 4096 };
 #define LOOP_MAX 4096
 
 /* Falling edges the gpio check makes. */
@@ -148,7 +151,7 @@ spi_open(struct lan865x_qnx *q, const struct opts *o, size_t max_len)
 	if (error == 0 || error == EIO)
 		print_spi_info(o->dev, &si);
 	clock_set = si.current_clkrate;
-	check(error == 0, "open %s for mode 0, 8-bit, MSB first, %u Hz: %s",
+	check(error == 0, "open %s for mode 0, 32-bit, MSB first, %u Hz: %s",
 	    o->dev, o->hz, error == 0 ? "ok" : strerror(error));
 	return (error == 0);
 }
@@ -786,7 +789,7 @@ static const struct {
 	const char *help;
 } cmds[] = {
 	{ "info", cmd_info, "show the device's SPI settings, change nothing" },
-	{ "mode", cmd_mode, "set mode 0, 8-bit, MSB first and read it back" },
+	{ "mode", cmd_mode, "set mode 0, 32-bit, MSB first and read it back" },
 	{ "loopback", cmd_loopback, "MOSI wired to MISO: data comes back" },
 	{ "gpio", cmd_gpio, "RESET_N pin wired to IRQ_N pin: edges arrive" },
 	{ "events", cmd_events, "kick, stop and tick events arrive" },
@@ -860,6 +863,8 @@ main(int argc, char **argv)
 			break;
 		case 'n':
 			o.extra_len = number(optarg, UINT32_MAX);
+			if (o.extra_len % 4 != 0)
+				usage();
 			break;
 		default:
 			usage();
