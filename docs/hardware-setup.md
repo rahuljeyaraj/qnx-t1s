@@ -88,6 +88,8 @@ t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] command
 | `gpio` | pins 29 to 31 | Pulls GPIO5 low ten times: ten falling-edge events arrive from GPIO6, the levels read back, and rising edges send no event |
 | `events` | | The kick, stop and timer events the driver's worker thread waits for arrive |
 | `regs` | the MAC-PHY | Resets the chip with RESET_N, waits for IRQ_N, and reads IDVER, PHYID, DEVID and STATUS0 through the TC6 core |
+| `timing` | the MAC-PHY | Resets the chip, then times data transfers of 1 to 48 empty chunks, IRQ_N level reads, register reads, and the interrupt that a data header with bad parity causes; checks that writing STATUS0 back clears the bit. Prints the times it measured |
+| `stress` | the MAC-PHY | Resets the chip and sends 50 000 transfers of 24 empty data chunks: the chip reports no damaged header (HDRB) and no footer comes back with bad parity. Lists where in a transfer each damaged chunk was |
 
 | Option | Default | Meaning |
 |---|---|---|

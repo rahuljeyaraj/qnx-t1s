@@ -12,8 +12,12 @@
  * only if every check passed, 1 if one failed and 2 for a usage error.
  */
 
+#include <sys/neutrino.h>
+#include <sys/syspage.h>
+
 #include <errno.h>
 #include <hw/io-spi.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -61,6 +65,23 @@ static const size_t loop_lens[] = { 1, 4, 12, 68, 272, 1088, 4096 };
 #define DEVID_REV_MASK	  0x0000000fu
 #define DEVID_REV_SHIFT	  0
 
+/*
+ * The timing command: data transfers of these many empty chunks (one
+ * chunk, a burst, one full-size frame, two frames), and how often each
+ * step is repeated.
+ */
+static const unsigned int timing_chunks[] = { 1, 4, 16, 24, 32, 48 };
+#define TIMING_CHUNKS_MAX 48
+#define TIMING_RUNS	  200
+#define TIMING_WAKES	  50
+
+/*
+ * The stress command: this many transfers of this many chunks, about as
+ * many chunk headers as a large file received over TCP takes.
+ */
+#define STRESS_XFERS  50000
+#define STRESS_CHUNKS 24
+
 struct opts {
 	const char *dev;
 	uint32_t hz;
@@ -70,6 +91,8 @@ struct opts {
 };
 
 static int failures;
+/* The SPI clock io-spi set at the last open, in Hz. */
+static uint32_t clock_set;
 
 static void check(bool ok, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
@@ -124,6 +147,7 @@ spi_open(struct lan865x_qnx *q, const struct opts *o, size_t max_len)
 	error = lan865x_qnx_spi_open(q, o->dev, o->hz, max_len, &si);
 	if (error == 0 || error == EIO)
 		print_spi_info(o->dev, &si);
+	clock_set = si.current_clkrate;
 	check(error == 0, "open %s for mode 0, 8-bit, MSB first, %u Hz: %s",
 	    o->dev, o->hz, error == 0 ? "ok" : strerror(error));
 	return (error == 0);
@@ -375,23 +399,11 @@ read_reg(struct oa_tc6 *tc, uint32_t regid, const char *name, uint32_t *val)
 	return (error == 0);
 }
 
-static int
-cmd_regs(const struct opts *o)
+/* Pulses RESET_N and waits for the chip to assert IRQ_N when it is ready. */
+static bool
+chip_reset(struct lan865x_qnx *q)
 {
-	struct lan865x_qnx *q;
-	struct oa_tc6 *tc;
-	uint32_t devid, idver, phyid, status0;
 	int error;
-
-	tc = malloc(sizeof(*tc));
-	if (tc == NULL) {
-		fprintf(stderr, "t1s-spi-check: out of memory\n");
-		exit(1);
-	}
-	q = create();
-	if (!gpio_open(q, o) || !spi_open(q, o, OA_TC6_CTRL_XFER_MAX))
-		goto out;
-	drain(q);
 
 	error = lan865x_qnx_bus_ops.reset_pin(q, true);
 	if (error == 0) {
@@ -401,8 +413,38 @@ cmd_regs(const struct opts *o)
 	check(error == 0, "pulse RESET_N: %s",
 	    error == 0 ? "ok" : strerror(error));
 	if (error != 0)
-		goto out;
+		return (false);
 	expect_event(q, LAN865X_QNX_EV_IRQ, "IRQ_N after reset");
+	return (true);
+}
+
+static struct oa_tc6 *
+alloc_tc(void)
+{
+	struct oa_tc6 *tc;
+
+	tc = malloc(sizeof(*tc));
+	if (tc == NULL) {
+		fprintf(stderr, "t1s-spi-check: out of memory\n");
+		exit(1);
+	}
+	return (tc);
+}
+
+static int
+cmd_regs(const struct opts *o)
+{
+	struct lan865x_qnx *q;
+	struct oa_tc6 *tc;
+	uint32_t devid, idver, phyid, status0;
+
+	tc = alloc_tc();
+	q = create();
+	if (!gpio_open(q, o) || !spi_open(q, o, OA_TC6_CTRL_XFER_MAX))
+		goto out;
+	drain(q);
+	if (!chip_reset(q))
+		goto out;
 
 	(void)oa_tc6_init(tc, &lan865x_qnx_bus_ops, q, NULL, NULL);
 	if (read_reg(tc, OA_TC6_IDVER, "IDVER", &idver))
@@ -429,6 +471,315 @@ out:
 	return (0);
 }
 
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+/* Prints the smallest, middle and largest of n times in clock cycles. */
+static void
+print_times(const char *what, uint64_t *cyc, size_t n)
+{
+	double us;
+
+	us = 1e6 / (double)SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+	qsort(cyc, n, sizeof(cyc[0]), cmp_u64);
+	printf(
+	    "time: %s: min %.1f us, median %.1f us, max %.1f us (%zu runs)\n",
+	    what, (double)cyc[0] * us, (double)cyc[n / 2] * us,
+	    (double)cyc[n - 1] * us, n);
+}
+
+/* n empty data chunks: valid headers, no frame data (TC6 7.3.6). */
+static void
+empty_chunks(uint8_t *buf, unsigned int n)
+{
+	uint32_t h;
+	unsigned int i;
+
+	memset(buf, 0, (size_t)n * OA_TC6_CHUNK_SIZE);
+	h = oa_tc6_data_hdr(0, 0, 0);
+	for (i = 0; i < n; i++) {
+		buf[i * OA_TC6_CHUNK_SIZE] = (uint8_t)(h >> 24);
+		buf[i * OA_TC6_CHUNK_SIZE + 1] = (uint8_t)(h >> 16);
+		buf[i * OA_TC6_CHUNK_SIZE + 2] = (uint8_t)(h >> 8);
+		buf[i * OA_TC6_CHUNK_SIZE + 3] = (uint8_t)h;
+	}
+}
+
+/*
+ * Data transfers of empty chunks. The chip is not configured, so it
+ * ignores them; they only cost the time they take.
+ */
+static void
+time_xfers(struct lan865x_qnx *q, uint8_t *buf, uint64_t *cyc)
+{
+	char what[80];
+	size_t i, len;
+	unsigned int k;
+	int error;
+
+	for (k = 0; k < sizeof(timing_chunks) / sizeof(timing_chunks[0]); k++) {
+		len = (size_t)timing_chunks[k] * OA_TC6_CHUNK_SIZE;
+		error = 0;
+		for (i = 0; i < TIMING_RUNS && error == 0; i++) {
+			empty_chunks(buf, timing_chunks[k]);
+			cyc[i] = ClockCycles();
+			error = lan865x_qnx_bus_ops.xfer(q, buf, buf, len);
+			cyc[i] = ClockCycles() - cyc[i];
+		}
+		if (error != 0) {
+			check(false, "data transfer of %zu bytes: %s", len,
+			    strerror(error));
+			return;
+		}
+		snprintf(what, sizeof(what),
+		    "data transfer, %u chunks (%zu bytes; %.1f us of clock)",
+		    timing_chunks[k], len,
+		    (double)len * 8e6 / (double)clock_set);
+		print_times(what, cyc, TIMING_RUNS);
+	}
+	check(true, "data transfers of 1 to %u chunks", TIMING_CHUNKS_MAX);
+}
+
+static void
+time_irq_reads(struct lan865x_qnx *q, uint64_t *cyc)
+{
+	size_t i;
+	bool low;
+	int error;
+
+	error = 0;
+	for (i = 0; i < TIMING_RUNS && error == 0; i++) {
+		cyc[i] = ClockCycles();
+		error = lan865x_qnx_irq_asserted(q, &low);
+		cyc[i] = ClockCycles() - cyc[i];
+	}
+	check(error == 0, "read the IRQ_N level: %s",
+	    error == 0 ? "ok" : strerror(error));
+	if (error == 0)
+		print_times("IRQ_N level read", cyc, TIMING_RUNS);
+}
+
+static void
+time_reg_reads(struct oa_tc6 *tc, uint64_t *cyc)
+{
+	uint32_t v;
+	size_t i;
+	int error;
+
+	error = 0;
+	for (i = 0; i < TIMING_RUNS && error == 0; i++) {
+		cyc[i] = ClockCycles();
+		error = oa_tc6_read(tc, OA_TC6_STATUS0, &v);
+		cyc[i] = ClockCycles() - cyc[i];
+	}
+	check(error == 0, "read STATUS0: %s",
+	    error == 0 ? "ok" : strerror(error));
+	if (error == 0)
+		print_times("register read", cyc, TIMING_RUNS);
+}
+
+/*
+ * A data header with bad parity makes the chip set STATUS0.HDRE (TC6
+ * 7.5.1), which asserts IRQ_N once HDRE is unmasked: from the end of that
+ * transfer to the IRQ event is the time the interrupt takes to arrive.
+ * Writing STATUS0 back clears the bit (W1C), and one good chunk then
+ * releases IRQ_N for the next round (TC6 7.7).
+ */
+static void
+time_wakes(struct lan865x_qnx *q, struct oa_tc6 *tc, uint8_t *buf,
+    uint64_t *cyc)
+{
+	enum lan865x_qnx_event ev;
+	uint32_t st;
+	size_t i, n;
+	unsigned int cleared;
+	int error;
+
+	error = oa_tc6_write(tc, OA_TC6_IMASK0,
+	    OA_TC6_IMASK0_CDPEM | OA_TC6_IMASK0_TXFCSEM |
+		OA_TC6_IMASK0_TTSCACM | OA_TC6_IMASK0_TTSCABM |
+		OA_TC6_IMASK0_TTSCAAM | OA_TC6_IMASK0_PHYINTM |
+		OA_TC6_IMASK0_LOFEM | OA_TC6_IMASK0_RXBOEM |
+		OA_TC6_IMASK0_TXBUEM | OA_TC6_IMASK0_TXBOEM |
+		OA_TC6_IMASK0_TXPEM);
+	check(error == 0, "unmask HDRE: %s",
+	    error == 0 ? "ok" : strerror(error));
+	/* RESETC is still set from the reset and holds IRQ_N low. */
+	if (error == 0)
+		error = oa_tc6_read(tc, OA_TC6_STATUS0, &st);
+	if (error == 0)
+		error = oa_tc6_write(tc, OA_TC6_STATUS0, st);
+	if (error == 0) {
+		empty_chunks(buf, 1);
+		error = lan865x_qnx_bus_ops.xfer(q, buf, buf,
+		    OA_TC6_CHUNK_SIZE);
+	}
+	if (error != 0)
+		return;
+	drain(q);
+
+	n = 0;
+	cleared = 0;
+	for (i = 0; i < TIMING_WAKES; i++) {
+		empty_chunks(buf, 1);
+		buf[3] ^= 0x01;
+		error = lan865x_qnx_bus_ops.xfer(q, buf, buf,
+		    OA_TC6_CHUNK_SIZE);
+		cyc[n] = ClockCycles();
+		if (error != 0)
+			break;
+		if (lan865x_qnx_wait(q, EVENT_WAIT_MS, &ev) == 0 &&
+		    ev == LAN865X_QNX_EV_IRQ) {
+			cyc[n] = ClockCycles() - cyc[n];
+			n++;
+		}
+		error = oa_tc6_read(tc, OA_TC6_STATUS0, &st);
+		if (error == 0)
+			error = oa_tc6_write(tc, OA_TC6_STATUS0, st);
+		if (error == 0)
+			error = oa_tc6_read(tc, OA_TC6_STATUS0, &st);
+		if (error != 0)
+			break;
+		if ((st & OA_TC6_STATUS0_HDRE) == 0)
+			cleared++;
+		empty_chunks(buf, 1);
+		error = lan865x_qnx_bus_ops.xfer(q, buf, buf,
+		    OA_TC6_CHUNK_SIZE);
+		if (error != 0)
+			break;
+	}
+	check(error == 0, "bad-header rounds: %s",
+	    error == 0 ? "ok" : strerror(error));
+	check(n == TIMING_WAKES, "IRQ events after a bad header: %zu of %u", n,
+	    TIMING_WAKES);
+	check(cleared == TIMING_WAKES,
+	    "STATUS0.HDRE clear after writing it back: %u of %u", cleared,
+	    TIMING_WAKES);
+	if (n > 0)
+		print_times("IRQ_N edge to event", cyc, n);
+}
+
+/*
+ * Many data transfers of empty chunks with good headers. A footer with
+ * HDRB set says the chip read a damaged header on MOSI, and a footer
+ * with the wrong parity was damaged on MISO (TC6 7.3.7, 7.5.1, 8.5.2).
+ * After HDRB the chip ignores the rest of that transfer, so only the
+ * first damaged chunk of each transfer is known.
+ */
+static int
+cmd_stress(const struct opts *o)
+{
+	unsigned int at[STRESS_CHUNKS];
+	unsigned int hdrb, parity, i, k;
+	struct lan865x_qnx *q;
+	struct oa_tc6 *tc;
+	uint32_t ftr, st;
+	uint8_t *buf, *c;
+	int error;
+
+	tc = alloc_tc();
+	buf = malloc((size_t)STRESS_CHUNKS * OA_TC6_CHUNK_SIZE);
+	if (buf == NULL) {
+		fprintf(stderr, "t1s-spi-check: out of memory\n");
+		exit(1);
+	}
+	q = create();
+	if (!gpio_open(q, o) ||
+	    !spi_open(q, o, (size_t)STRESS_CHUNKS * OA_TC6_CHUNK_SIZE))
+		goto out;
+	drain(q);
+	if (!chip_reset(q))
+		goto out;
+	(void)oa_tc6_init(tc, &lan865x_qnx_bus_ops, q, NULL, NULL);
+
+	memset(at, 0, sizeof(at));
+	hdrb = parity = 0;
+	error = 0;
+	for (i = 0; i < STRESS_XFERS && error == 0; i++) {
+		empty_chunks(buf, STRESS_CHUNKS);
+		error = lan865x_qnx_bus_ops.xfer(q, buf, buf,
+		    (size_t)STRESS_CHUNKS * OA_TC6_CHUNK_SIZE);
+		for (k = 0; k < STRESS_CHUNKS && error == 0; k++) {
+			c = &buf[k * OA_TC6_CHUNK_SIZE + OA_TC6_CHUNK_PAYLOAD];
+			ftr = (uint32_t)c[0] << 24 | (uint32_t)c[1] << 16 |
+			    (uint32_t)c[2] << 8 | c[3];
+			if (!oa_tc6_parity_ok(ftr)) {
+				parity++;
+				continue;
+			}
+			if ((ftr & OA_TC6_FTR_HDRB) != 0) {
+				hdrb++;
+				at[k]++;
+				break;
+			}
+		}
+	}
+	check(error == 0, "%u transfers of %u chunks: %s", i, STRESS_CHUNKS,
+	    error == 0 ? "ok" : strerror(error));
+	check(hdrb == 0, "chunks the chip read with a damaged header: %u",
+	    hdrb);
+	for (k = 0; k < STRESS_CHUNKS; k++)
+		if (at[k] != 0)
+			printf("  first damaged chunk %u: %u times\n", k,
+			    at[k]);
+	check(parity == 0, "footers damaged on the way back: %u", parity);
+	error = oa_tc6_read(tc, OA_TC6_STATUS0, &st);
+	check(error == 0 && ((st & OA_TC6_STATUS0_HDRE) != 0) == (hdrb != 0),
+	    "STATUS0 0x%08x: HDRE %s", st,
+	    (st & OA_TC6_STATUS0_HDRE) != 0 ? "set" : "clear");
+out:
+	lan865x_qnx_destroy(q);
+	free(buf);
+	free(tc);
+	return (0);
+}
+
+static int
+cmd_timing(const struct opts *o)
+{
+	struct lan865x_qnx *q;
+	struct oa_tc6 *tc;
+	uint64_t *cyc;
+	uint8_t *buf;
+	struct sched_param sp;
+	int policy;
+
+	tc = alloc_tc();
+	buf = malloc((size_t)TIMING_CHUNKS_MAX * OA_TC6_CHUNK_SIZE);
+	cyc = malloc(TIMING_RUNS * sizeof(*cyc));
+	if (buf == NULL || cyc == NULL) {
+		fprintf(stderr, "t1s-spi-check: out of memory\n");
+		exit(1);
+	}
+	q = create();
+	if (!gpio_open(q, o) ||
+	    !spi_open(q, o, (size_t)TIMING_CHUNKS_MAX * OA_TC6_CHUNK_SIZE))
+		goto out;
+	drain(q);
+	if (!chip_reset(q))
+		goto out;
+	(void)oa_tc6_init(tc, &lan865x_qnx_bus_ops, q, NULL, NULL);
+
+	if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0)
+		printf("time: measured at thread priority %d\n",
+		    sp.sched_priority);
+	time_xfers(q, buf, cyc);
+	time_irq_reads(q, cyc);
+	time_reg_reads(tc, cyc);
+	time_wakes(q, tc, buf, cyc);
+out:
+	lan865x_qnx_destroy(q);
+	free(cyc);
+	free(buf);
+	free(tc);
+	return (0);
+}
+
 static const struct {
 	const char *name;
 	int (*fn)(const struct opts *);
@@ -440,6 +791,10 @@ static const struct {
 	{ "gpio", cmd_gpio, "RESET_N pin wired to IRQ_N pin: edges arrive" },
 	{ "events", cmd_events, "kick, stop and tick events arrive" },
 	{ "regs", cmd_regs, "MAC-PHY wired: reset it and read its IDs" },
+	{ "timing", cmd_timing,
+	    "MAC-PHY wired: time transfers, pin reads and interrupts" },
+	{ "stress", cmd_stress,
+	    "MAC-PHY wired: many data chunks, none damaged either way" },
 };
 #define NCMDS (sizeof(cmds) / sizeof(cmds[0]))
 
