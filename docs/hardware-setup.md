@@ -77,7 +77,9 @@ Remove both wires before connecting the MAC-PHY.
 ## The check tool
 
 ```
-t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] command
+t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] [-C gpio]
+              [-c chunks] [-x count] [-g us] [-k headers] [-p payload]
+              [-s] command
 ```
 
 | Command | Needs | What it checks |
@@ -89,7 +91,7 @@ t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] command
 | `events` | | The kick, stop and timer events the driver's worker thread waits for arrive |
 | `regs` | the MAC-PHY | Resets the chip with RESET_N, waits for IRQ_N, and reads IDVER, PHYID, DEVID and STATUS0 through the TC6 core |
 | `timing` | the MAC-PHY | Resets the chip, then times data transfers of 1 to 48 empty chunks, IRQ_N level reads, register reads, and the interrupt that a data header with bad parity causes; checks that writing STATUS0 back clears the bit. Prints the times it measured |
-| `stress` | the MAC-PHY | Resets the chip and sends 50 000 transfers of 24 empty data chunks: the chip reports no damaged header (HDRB) and no footer comes back with bad parity. Lists where in a transfer each damaged chunk was |
+| `stress` | the MAC-PHY | Resets the chip and sends 50 000 transfers of 24 empty data chunks: the chip reports no damaged header (HDRB), no loss of framing (STATUS0.LOFE) and no protocol error, and no footer comes back with bad parity. Lists where in a transfer each damaged chunk was, and prints the footers and STATUS0 of the first transfers that report an error. The options below change what it sends |
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -98,6 +100,17 @@ t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] [-n bytes] command
 | `-r` | `5` | RESET_N GPIO |
 | `-i` | `6` | IRQ_N GPIO |
 | `-n` | | One more length for `loopback`, in bytes, a multiple of 4 |
+| `-C` | `-1` | CS_N GPIO for `regs`, `timing` and `stress`: chip select is driven from this pin, as the driver does with `hw.lan865x.cs_gpio`. `-1`: the SPI controller drives chip select |
+| `-c` | `24` | `stress`: chunks per transfer, 1 to 48 |
+| `-x` | `50000` | `stress`: number of transfers |
+| `-g` | `0` | `stress`: wait after each transfer, in µs (spins below 100 µs, sleeps from 100 µs) |
+| `-k` | `empty` | `stress`: data headers. `empty`: no frame data, as the driver sends when idle; `seq`: the same with the SEQ bit set; `frame`: 1518-byte frames to an address no node has, as the driver sends them |
+| `-p` | `0x00` | `stress`: payload bytes, `0x00`, `0xff`, `0xa5`, `counter` or `random`. The chip ignores the payload of chunks without frame data, so this only changes the bits on MOSI |
+| `-s` | | `stress`: read STATUS0 after every transfer, as the driver often does |
+
+With `-k seq -p 0xff`, a header the chip reads one bit early or late
+still has good parity, so a lost or extra clock edge at the start of a
+transfer shows as LOFE instead of HDRB.
 
 `regs` passes when IDVER reports TC6 version 1.1, DEVID names a LAN8650
 or LAN8651, and STATUS0 shows the reset as completed (RESETC). It cannot

@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <hw/io-spi.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -34,6 +35,7 @@
 #define DEFAULT_HZ	  15000000u
 #define DEFAULT_RESET_PIN 5u
 #define DEFAULT_IRQ_PIN	  6u
+#define DEFAULT_CS_PIN	  (-1)
 
 /*
  * The loopback lengths: control and data transfer sizes, and a few more.
@@ -79,11 +81,37 @@ static const unsigned int timing_chunks[] = { 1, 4, 16, 24, 32, 48 };
 #define TIMING_WAKES	  50
 
 /*
- * The stress command: this many transfers of this many chunks, about as
- * many chunk headers as a large file received over TCP takes.
+ * The stress command: by default this many transfers of this many chunks,
+ * about as many chunk headers as a large file received over TCP takes.
  */
-#define STRESS_XFERS  50000
-#define STRESS_CHUNKS 24
+#define STRESS_XFERS	  50000
+#define STRESS_CHUNKS	  24
+#define STRESS_CHUNKS_MAX 48
+
+/*
+ * The data headers stress sends. Payload bytes of chunks without DV are
+ * ignored by the chip (TC6 7.3.6), so with empty and seq the payload can
+ * be anything.
+ */
+enum stress_hdr {
+	HDR_EMPTY, /* no frame data, SEQ 0, as the driver sends when idle */
+	HDR_SEQ,   /* no frame data, SEQ 1 */
+	HDR_FRAME, /* frames of 1518 bytes, as the driver sends them */
+	HDR_N
+};
+static const char *const hdr_names[HDR_N] = { "empty", "seq", "frame" };
+
+/*
+ * Length of the frames stress sends with -k frame, and their header:
+ * to a locally administered address no node has, from 02:00:00:00:00:01,
+ * with the local experimental EtherType.
+ */
+#define STRESS_FRAME_LEN 1518
+static const uint8_t stress_eth_hdr[14] = {
+	0x02, 0x00, 0x00, 0x00, 0x00, 0xfe, /* destination */
+	0x02, 0x00, 0x00, 0x00, 0x00, 0x01, /* source */
+	0x88, 0xb5,			    /* EtherType */
+};
 
 struct opts {
 	const char *dev;
@@ -91,6 +119,14 @@ struct opts {
 	unsigned int reset_pin;
 	unsigned int irq_pin;
 	size_t extra_len; /* one more loopback length, 0 for none */
+	int cs_pin; /* CS_N driven from this GPIO, -1 for the controller */
+	/* stress only */
+	unsigned int chunks; /* chunks per transfer */
+	unsigned long xfers; /* transfers */
+	unsigned int gap_us; /* wait after each transfer */
+	enum stress_hdr hdr; /* data headers */
+	int fill;	     /* payload, an enum pattern */
+	bool read_status;    /* read STATUS0 after each transfer */
 };
 
 static int failures;
@@ -164,6 +200,11 @@ gpio_open(struct lan865x_qnx *q, const struct opts *o)
 	error = lan865x_qnx_gpio_open(q, o->reset_pin, o->irq_pin);
 	check(error == 0, "take GPIO%u (RESET_N) and GPIO%u (IRQ_N): %s",
 	    o->reset_pin, o->irq_pin, error == 0 ? "ok" : strerror(error));
+	if (error != 0 || o->cs_pin < 0)
+		return (error == 0);
+	error = lan865x_qnx_cs_open(q, (unsigned int)o->cs_pin);
+	check(error == 0, "take GPIO%d (CS_N): %s", o->cs_pin,
+	    error == 0 ? "ok" : strerror(error));
 	return (error == 0);
 }
 
@@ -496,6 +537,22 @@ print_times(const char *what, uint64_t *cyc, size_t n)
 	    (double)cyc[n - 1] * us, n);
 }
 
+static void
+put_be32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+static uint32_t
+get_be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+	    (uint32_t)p[2] << 8 | p[3]);
+}
+
 /* n empty data chunks: valid headers, no frame data (TC6 7.3.6). */
 static void
 empty_chunks(uint8_t *buf, unsigned int n)
@@ -505,12 +562,8 @@ empty_chunks(uint8_t *buf, unsigned int n)
 
 	memset(buf, 0, (size_t)n * OA_TC6_CHUNK_SIZE);
 	h = oa_tc6_data_hdr(0, 0, 0);
-	for (i = 0; i < n; i++) {
-		buf[i * OA_TC6_CHUNK_SIZE] = (uint8_t)(h >> 24);
-		buf[i * OA_TC6_CHUNK_SIZE + 1] = (uint8_t)(h >> 16);
-		buf[i * OA_TC6_CHUNK_SIZE + 2] = (uint8_t)(h >> 8);
-		buf[i * OA_TC6_CHUNK_SIZE + 3] = (uint8_t)h;
-	}
+	for (i = 0; i < n; i++)
+		put_be32(&buf[i * OA_TC6_CHUNK_SIZE], h);
 }
 
 /*
@@ -667,74 +720,239 @@ time_wakes(struct lan865x_qnx *q, struct oa_tc6 *tc, uint8_t *buf,
 		print_times("IRQ_N edge to event", cyc, n);
 }
 
+/* Fills the payload of each of n chunks with pat; *seed carries random. */
+static void
+stress_fill(uint8_t *buf, unsigned int n, enum pattern pat, uint32_t *seed)
+{
+	uint8_t *p;
+	unsigned int i, k;
+
+	for (k = 0; k < n; k++) {
+		p = &buf[k * OA_TC6_CHUNK_SIZE + 4];
+		for (i = 0; i < OA_TC6_CHUNK_PAYLOAD; i++) {
+			switch (pat) {
+			case PAT_ZERO:
+				p[i] = 0x00;
+				break;
+			case PAT_ONES:
+				p[i] = 0xff;
+				break;
+			case PAT_A5:
+				p[i] = 0xa5;
+				break;
+			case PAT_COUNT:
+				p[i] = (uint8_t)i;
+				break;
+			default:
+				p[i] = (uint8_t)xorshift32(seed);
+				break;
+			}
+		}
+	}
+}
+
 /*
- * Many data transfers of empty chunks with good headers. A footer with
- * HDRB set says the chip read a damaged header on MOSI, and a footer
- * with the wrong parity was damaged on MISO (TC6 7.3.7, 7.5.1, 8.5.2).
- * After HDRB the chip ignores the rest of that transfer, so only the
- * first damaged chunk of each transfer is known.
+ * Builds the n chunks of one stress transfer in buf. Frames continue
+ * from one transfer to the next; *pos is the chunk the frame is at.
+ */
+static void
+stress_build(const struct opts *o, uint8_t *buf, unsigned int *pos,
+    uint32_t *seed)
+{
+	const unsigned int last = (STRESS_FRAME_LEN - 1) / OA_TC6_CHUNK_PAYLOAD;
+	uint32_t flags, h;
+	unsigned int k;
+
+	stress_fill(buf, o->chunks, (enum pattern)o->fill, seed);
+	for (k = 0; k < o->chunks; k++) {
+		switch (o->hdr) {
+		case HDR_SEQ:
+			h = oa_tc6_set_parity(OA_TC6_DNC | OA_TC6_HDR_SEQ);
+			break;
+		case HDR_FRAME:
+			flags = OA_TC6_HDR_DV;
+			if (*pos == 0) {
+				flags |= OA_TC6_HDR_SV;
+				memcpy(&buf[k * OA_TC6_CHUNK_SIZE + 4],
+				    stress_eth_hdr, sizeof(stress_eth_hdr));
+			}
+			if (*pos == last)
+				flags |= OA_TC6_HDR_EV;
+			h = oa_tc6_data_hdr(flags, 0,
+			    (STRESS_FRAME_LEN - 1) % OA_TC6_CHUNK_PAYLOAD);
+			*pos = *pos == last ? 0 : *pos + 1;
+			break;
+		default:
+			h = oa_tc6_data_hdr(0, 0, 0);
+			break;
+		}
+		put_be32(&buf[k * OA_TC6_CHUNK_SIZE], h);
+	}
+}
+
+/* STATUS0 bits stress counts. */
+static const struct {
+	uint32_t bit;
+	const char *name;
+} stress_bits[] = {
+	{ OA_TC6_STATUS0_HDRE, "HDRE" },
+	{ OA_TC6_STATUS0_LOFE, "LOFE" },
+	{ OA_TC6_STATUS0_TXPE, "TXPE" },
+	{ OA_TC6_STATUS0_TXBOE, "TXBOE" },
+	{ OA_TC6_STATUS0_TXBUE, "TXBUE" },
+	{ OA_TC6_STATUS0_RXBOE, "RXBOE" },
+};
+#define STRESS_NBITS (sizeof(stress_bits) / sizeof(stress_bits[0]))
+/* Transfers with EXST whose footers are printed. */
+#define STRESS_SHOW 10
+
+/*
+ * Reads STATUS0, counts its error bits in cnt and clears them (W1C).
+ * Returns the bits read.
+ */
+static int
+stress_status(struct oa_tc6 *tc, unsigned long *cnt, uint32_t *st)
+{
+	unsigned int b;
+	int error;
+
+	error = oa_tc6_read(tc, OA_TC6_STATUS0, st);
+	if (error == 0 && *st != 0)
+		error = oa_tc6_write(tc, OA_TC6_STATUS0, *st);
+	if (error != 0)
+		return (error);
+	for (b = 0; b < STRESS_NBITS; b++)
+		if ((*st & stress_bits[b].bit) != 0)
+			cnt[b]++;
+	return (0);
+}
+
+/*
+ * Many data transfers with good headers. A footer with HDRB set says the
+ * chip read a damaged header on MOSI, and a footer with the wrong parity
+ * was damaged on MISO (TC6 7.3.7, 7.5.1, 8.5.2). After HDRB the chip
+ * ignores the rest of that transfer, so only the first damaged chunk of
+ * each transfer is known.
+ *
+ * HDRE and LOFE are unmasked, so a footer with EXST set says one of them
+ * (or another unmasked bit) is set in STATUS0: it is then read, counted
+ * and cleared. LOFE says the chip saw CS_N go high in the middle of a
+ * chunk, which a missed or extra clock edge at the start would cause.
  */
 static int
 cmd_stress(const struct opts *o)
 {
-	unsigned int at[STRESS_CHUNKS];
-	unsigned int hdrb, parity, i, k;
+	unsigned long cnt[STRESS_NBITS];
+	unsigned long hdrb, parity, exst, other, i;
+	unsigned long at[STRESS_CHUNKS_MAX];
+	unsigned int k, pos;
 	struct lan865x_qnx *q;
 	struct oa_tc6 *tc;
-	uint32_t ftr, st;
-	uint8_t *buf, *c;
+	uint32_t ftr, seed, st;
+	size_t len;
+	uint8_t *buf;
+	bool ev;
 	int error;
 
+	len = (size_t)o->chunks * OA_TC6_CHUNK_SIZE;
 	tc = alloc_tc();
-	buf = malloc((size_t)STRESS_CHUNKS * OA_TC6_CHUNK_SIZE);
+	buf = malloc(len);
 	if (buf == NULL) {
 		fprintf(stderr, "t1s-spi-check: out of memory\n");
 		exit(1);
 	}
+	printf("stress: %lu transfers of %u chunks, %s headers, payload %s, "
+	       "%u us between transfers, STATUS0 read after each: %s\n",
+	    o->xfers, o->chunks, hdr_names[o->hdr], pat_names[o->fill],
+	    o->gap_us, o->read_status ? "yes" : "no");
 	q = create();
-	if (!gpio_open(q, o) ||
-	    !spi_open(q, o, (size_t)STRESS_CHUNKS * OA_TC6_CHUNK_SIZE))
+	if (!gpio_open(q, o) || !spi_open(q, o, len))
 		goto out;
 	drain(q);
 	if (!chip_reset(q))
 		goto out;
 	(void)oa_tc6_init(tc, &lan865x_qnx_bus_ops, q, NULL, NULL);
 
+	/* Clear RESETC, then unmask the two errors a bad start would cause. */
+	error = oa_tc6_read(tc, OA_TC6_STATUS0, &st);
+	if (error == 0)
+		error = oa_tc6_write(tc, OA_TC6_STATUS0, st);
+	if (error == 0)
+		error = oa_tc6_write(tc, OA_TC6_IMASK0,
+		    OA_TC6_IMASK0_CDPEM | OA_TC6_IMASK0_TXFCSEM |
+			OA_TC6_IMASK0_TTSCACM | OA_TC6_IMASK0_TTSCABM |
+			OA_TC6_IMASK0_TTSCAAM | OA_TC6_IMASK0_PHYINTM |
+			OA_TC6_IMASK0_RXBOEM | OA_TC6_IMASK0_TXBUEM |
+			OA_TC6_IMASK0_TXBOEM | OA_TC6_IMASK0_TXPEM);
+	check(error == 0, "clear RESETC, unmask HDRE and LOFE: %s",
+	    error == 0 ? "ok" : strerror(error));
+	if (error != 0)
+		goto out;
+
 	memset(at, 0, sizeof(at));
-	hdrb = parity = 0;
-	error = 0;
-	for (i = 0; i < STRESS_XFERS && error == 0; i++) {
-		empty_chunks(buf, STRESS_CHUNKS);
-		error = lan865x_qnx_bus_ops.xfer(q, buf, buf,
-		    (size_t)STRESS_CHUNKS * OA_TC6_CHUNK_SIZE);
-		for (k = 0; k < STRESS_CHUNKS && error == 0; k++) {
-			c = &buf[k * OA_TC6_CHUNK_SIZE + OA_TC6_CHUNK_PAYLOAD];
-			ftr = (uint32_t)c[0] << 24 | (uint32_t)c[1] << 16 |
-			    (uint32_t)c[2] << 8 | c[3];
+	memset(cnt, 0, sizeof(cnt));
+	hdrb = parity = exst = other = 0;
+	pos = 0;
+	seed = 0x2545f491u;
+	for (i = 0; i < o->xfers && error == 0; i++) {
+		stress_build(o, buf, &pos, &seed);
+		error = lan865x_qnx_bus_ops.xfer(q, buf, buf, len);
+		ev = false;
+		for (k = 0; k < o->chunks && error == 0; k++) {
+			ftr = get_be32(
+			    &buf[k * OA_TC6_CHUNK_SIZE + OA_TC6_CHUNK_PAYLOAD]);
 			if (!oa_tc6_parity_ok(ftr)) {
 				parity++;
 				continue;
 			}
+			if ((ftr & OA_TC6_FTR_EXST) != 0)
+				ev = true;
 			if ((ftr & OA_TC6_FTR_HDRB) != 0) {
 				hdrb++;
 				at[k]++;
 				break;
 			}
 		}
+		if (error == 0 && ev && exst < STRESS_SHOW) {
+			printf("  transfer %lu footers:", i);
+			for (k = 0; k < o->chunks && k < 3; k++)
+				printf(" 0x%08x",
+				    get_be32(&buf[k * OA_TC6_CHUNK_SIZE +
+					OA_TC6_CHUNK_PAYLOAD]));
+			printf(k < o->chunks ? " ... 0x%08x" : "",
+			    get_be32(&buf[len - 4]));
+		}
+		if (error == 0 && (ev || o->read_status)) {
+			if (ev)
+				exst++;
+			error = stress_status(tc, cnt, &st);
+			if (error == 0 && ev && exst <= STRESS_SHOW)
+				printf(", STATUS0 0x%08x\n", st);
+			if (error == 0 && ev &&
+			    (st &
+				(OA_TC6_STATUS0_HDRE | OA_TC6_STATUS0_LOFE |
+				    OA_TC6_STATUS0_RESETC)) == 0)
+				other++;
+		}
+		if (error == 0 && o->gap_us != 0)
+			lan865x_qnx_bus_ops.delay_us(q, o->gap_us);
 	}
-	check(error == 0, "%u transfers of %u chunks: %s", i, STRESS_CHUNKS,
+	check(error == 0, "%lu transfers of %u chunks: %s", i, o->chunks,
 	    error == 0 ? "ok" : strerror(error));
-	check(hdrb == 0, "chunks the chip read with a damaged header: %u",
+	check(hdrb == 0, "chunks the chip read with a damaged header: %lu",
 	    hdrb);
-	for (k = 0; k < STRESS_CHUNKS; k++)
+	for (k = 0; k < o->chunks; k++)
 		if (at[k] != 0)
-			printf("  first damaged chunk %u: %u times\n", k,
+			printf("  first damaged chunk %u: %lu times\n", k,
 			    at[k]);
-	check(parity == 0, "footers damaged on the way back: %u", parity);
-	error = oa_tc6_read(tc, OA_TC6_STATUS0, &st);
-	check(error == 0 && ((st & OA_TC6_STATUS0_HDRE) != 0) == (hdrb != 0),
-	    "STATUS0 0x%08x: HDRE %s", st,
-	    (st & OA_TC6_STATUS0_HDRE) != 0 ? "set" : "clear");
+	check(parity == 0, "footers damaged on the way back: %lu", parity);
+	printf("  footers with EXST: %lu (STATUS0 without HDRE or LOFE: %lu)\n",
+	    exst, other);
+	printf("  STATUS0 bits seen:");
+	for (k = 0; k < STRESS_NBITS; k++)
+		printf(" %s %lu", stress_bits[k].name, cnt[k]);
+	printf("\n");
+	check(cnt[1] == 0 && cnt[2] == 0, "LOFE %lu, TXPE %lu", cnt[1], cnt[2]);
 out:
 	lan865x_qnx_destroy(q);
 	free(buf);
@@ -809,14 +1027,26 @@ usage(void)
 	fprintf(stderr,
 	    "t1s-spi-check %s\n"
 	    "usage: t1s-spi-check [-d device] [-f hz] [-r gpio] [-i gpio] "
-	    "[-n bytes] command\n"
+	    "[-n bytes] [-C gpio]\n"
+	    "       [-c chunks] [-x count] [-g us] [-k headers] [-p payload] "
+	    "[-s] command\n"
 	    "  -d device  io-spi device (default " DEFAULT_DEV ")\n"
 	    "  -f hz      SPI clock (default %u)\n"
 	    "  -r gpio    RESET_N pin (default %u)\n"
 	    "  -i gpio    IRQ_N pin (default %u)\n"
 	    "  -n bytes   loopback also tests this length\n"
+	    "  -C gpio    CS_N pin for regs, timing and stress (default %d;\n"
+	    "             -1: the SPI controller drives chip select)\n"
+	    "stress only:\n"
+	    "  -c chunks  chunks per transfer, 1 to %u (default %u)\n"
+	    "  -x count   transfers (default %u)\n"
+	    "  -g us      wait after each transfer (default 0)\n"
+	    "  -k headers empty, seq or frame (default empty)\n"
+	    "  -p payload 0x00, 0xff, 0xa5, counter or random (default 0x00)\n"
+	    "  -s         read STATUS0 after each transfer\n"
 	    "commands:\n",
-	    LAN865X_VERSION, DEFAULT_HZ, DEFAULT_RESET_PIN, DEFAULT_IRQ_PIN);
+	    LAN865X_VERSION, DEFAULT_HZ, DEFAULT_RESET_PIN, DEFAULT_IRQ_PIN,
+	    DEFAULT_CS_PIN, STRESS_CHUNKS_MAX, STRESS_CHUNKS, STRESS_XFERS);
 	for (i = 0; i < NCMDS; i++)
 		fprintf(stderr, "  %-9s  %s\n", cmds[i].name, cmds[i].help);
 	exit(2);
@@ -835,6 +1065,18 @@ number(const char *s, unsigned long max)
 	return (v);
 }
 
+/* Returns the index of s in names[0..n-1]. */
+static int
+name_index(const char *s, const char *const *names, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (strcmp(s, names[i]) == 0)
+			return (i);
+	usage();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -847,7 +1089,14 @@ main(int argc, char **argv)
 	o.reset_pin = DEFAULT_RESET_PIN;
 	o.irq_pin = DEFAULT_IRQ_PIN;
 	o.extra_len = 0;
-	while ((c = getopt(argc, argv, "d:f:r:i:n:")) != -1) {
+	o.cs_pin = DEFAULT_CS_PIN;
+	o.chunks = STRESS_CHUNKS;
+	o.xfers = STRESS_XFERS;
+	o.gap_us = 0;
+	o.hdr = HDR_EMPTY;
+	o.fill = PAT_ZERO;
+	o.read_status = false;
+	while ((c = getopt(argc, argv, "d:f:r:i:n:C:c:x:g:k:p:s")) != -1) {
 		switch (c) {
 		case 'd':
 			o.dev = optarg;
@@ -865,6 +1114,34 @@ main(int argc, char **argv)
 			o.extra_len = number(optarg, UINT32_MAX);
 			if (o.extra_len % 4 != 0)
 				usage();
+			break;
+		case 'C':
+			if (strcmp(optarg, "-1") == 0)
+				o.cs_pin = -1;
+			else
+				o.cs_pin = (int)number(optarg, INT_MAX);
+			break;
+		case 'c':
+			o.chunks = (unsigned int)number(optarg,
+			    STRESS_CHUNKS_MAX);
+			if (o.chunks == 0)
+				usage();
+			break;
+		case 'x':
+			o.xfers = number(optarg, ULONG_MAX);
+			break;
+		case 'g':
+			o.gap_us = (unsigned int)number(optarg, 1000000);
+			break;
+		case 'k':
+			o.hdr = (enum stress_hdr)name_index(optarg, hdr_names,
+			    HDR_N);
+			break;
+		case 'p':
+			o.fill = name_index(optarg, pat_names, PAT_N);
+			break;
+		case 's':
+			o.read_status = true;
 			break;
 		default:
 			usage();
