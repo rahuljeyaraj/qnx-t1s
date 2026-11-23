@@ -14,7 +14,9 @@ checks the Pi side before the MAC-PHY is connected, and the check tool,
 ## Wiring
 
 The MAC-PHY sits on SPI0 with chip select CE1, which io-spi presents as
-`/dev/io-spi/spi0/dev1`.
+`/dev/io-spi/spi0/dev1`. The SPI controller drives CE1 (GPIO7); see
+[SPI driver](#spi-driver) for the chip select set-up time the MAC-PHY
+needs.
 
 | Signal | Pi header pin | GPIO |
 |---|---|---|
@@ -41,13 +43,37 @@ Turn the Pi off before changing any wires.
 
 The tool and the driver set the SPI mode (mode 0, 32-bit words, most
 significant bit first) and the clock themselves each time they open the
-device, so the `spi.conf` settings for `dev1` do not matter. io-spi keeps
+device, so the mode and clock in `spi.conf` for `dev1` do not matter.
+io-spi keeps
 those settings after the device is closed, so other programs that use
 `dev1` afterwards see them.
 
 They take GPIO5 as an output, driven high, and GPIO6 as an input with
 its pull-up on. When they finish they put back the pin functions they
 found; the pull-up stays on.
+
+### SPI driver
+
+With 32-bit words, spi-bcm2711 moves the data by DMA. The MAC-PHY needs
+a set-up time from CS_N going low to the first SCLK edge (LAN8650/1 data
+sheet, SPI timing). Without enough of it, the chip can miss that edge
+and read the first data header of a transfer as damaged. The driver
+counts these in `hw.lan865x.stats.data_hdr_bad` and recovers, but a
+frame being received at that moment is lost. `t1s-spi-check stress`
+(below) shows whether a setup has the problem.
+
+Give the chip its set-up time in one of two ways:
+
+- An spi-bcm2711 with the `cs_delay` device option, in nanoseconds: it
+  asserts chip select, waits that long, then starts the clock. Add
+  `cs_delay=1000` to the `[dev]` section of `dev1` in its configuration
+  file.
+- `hw.lan865x.cs_gpio="7"` ([usage.md](usage.md)): the driver drives
+  CE1 as a GPIO itself.
+
+Without a set-up time, `t1s-spi-check stress` can fail with damaged
+headers in chunk 0 or with LOFE. With either of the two, it passes, also
+with `-k seq -p 0xff`.
 
 ## Self-test with two jumper wires
 
