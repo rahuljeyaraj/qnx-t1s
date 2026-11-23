@@ -173,6 +173,7 @@ struct lan865x_conf {
 	int spi_hz;	/* SPI clock */
 	int irq_gpio;	/* GPIO number of IRQ_N */
 	int reset_gpio; /* GPIO number of RESET_N */
+	int cs_gpio;	/* GPIO number of CS_N, -1: the SPI controller's */
 	uint8_t mac[ETHER_ADDR_LEN];
 	int plca_id;	  /* 0 coordinator, 1..254 follower, 255 off */
 	int plca_count;	  /* node count, coordinator only */
@@ -195,6 +196,7 @@ static const struct lan865x_conf lan865x_conf_default = {
 	.spi_hz = 15000000,
 	.irq_gpio = 6,
 	.reset_gpio = 5,
+	.cs_gpio = -1,
 	.mac = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 },
 	.plca_id = 255,
 	.plca_count = 8,
@@ -343,6 +345,7 @@ lan865x_read_conf(struct lan865x_conf *conf)
 	TUNABLE_INT_FETCH("hw.lan865x.spi_hz", &conf->spi_hz);
 	TUNABLE_INT_FETCH("hw.lan865x.irq_gpio", &conf->irq_gpio);
 	TUNABLE_INT_FETCH("hw.lan865x.reset_gpio", &conf->reset_gpio);
+	TUNABLE_INT_FETCH("hw.lan865x.cs_gpio", &conf->cs_gpio);
 	TUNABLE_INT_FETCH("hw.lan865x.plca_id", &conf->plca_id);
 	TUNABLE_INT_FETCH("hw.lan865x.plca_count", &conf->plca_count);
 	TUNABLE_INT_FETCH("hw.lan865x.plca_to", &conf->plca_to);
@@ -356,6 +359,9 @@ lan865x_read_conf(struct lan865x_conf *conf)
 	/* The PLCA registers hold 8-bit fields (data sheet 11.5.59-62). */
 	error = lan865x_check_range("spi_hz", conf->spi_hz, 1,
 	    LAN865X_SPI_HZ_MAX);
+	if (error == 0)
+		error = lan865x_check_range("cs_gpio", conf->cs_gpio, -1,
+		    INT_MAX);
 	if (error == 0)
 		error = lan865x_check_range("plca_id", conf->plca_id, 0, 255);
 	if (error == 0)
@@ -391,8 +397,10 @@ lan865x_read_conf(struct lan865x_conf *conf)
 static void
 lan865x_print_conf(if_t ifp, const struct lan865x_conf *conf)
 {
-	if_printf(ifp, "spi %s at %d Hz, irq_gpio %d, reset_gpio %d\n",
-	    conf->spi, conf->spi_hz, conf->irq_gpio, conf->reset_gpio);
+	if_printf(ifp,
+	    "spi %s at %d Hz, irq_gpio %d, reset_gpio %d, cs_gpio %d\n",
+	    conf->spi, conf->spi_hz, conf->irq_gpio, conf->reset_gpio,
+	    conf->cs_gpio);
 	if_printf(ifp,
 	    "plca id %d count %d to %d burst %d btmr %d, protected %d, "
 	    "backend %s\n",
@@ -616,6 +624,17 @@ lan865x_backend_open(struct lan865x_softc *sc)
 		    error == EBUSY ? " (another client has the IRQ_N event)" :
 				     "");
 		return (ENXIO);
+	}
+	/* Before the chip reset: the pin may pulse low as it is taken. */
+	if (conf->cs_gpio >= 0) {
+		error = lan865x_qnx_cs_open(sc->sc_q,
+		    (unsigned int)conf->cs_gpio);
+		if (error != 0) {
+			printf("lan865x: cannot take GPIO %d (CS_N) through "
+			       "rpi_gpio: error %d\n",
+			    conf->cs_gpio, error);
+			return (ENXIO);
+		}
 	}
 	sc->sc_bus = &lan865x_qnx_bus_ops;
 	sc->sc_bus_arg = sc->sc_q;

@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first of each kind always, later ones at most a few per second.
   Frames lost to a full receive buffer in the chip count as input queue
   drops.
+- `hw.lan865x.cs_gpio` lets the driver drive the chip select pin itself
+  as a GPIO, with a set-up time before the first clock edge, for SPI
+  drivers that cannot give the chip one. The default, `-1`, leaves chip
+  select to the SPI controller.
 - `docs/testing.md`: the host tests, the simulator's fault switches and
   the checks to run on the target. `docs/usage.md` describes running the
   driver under plms, which restarts its io-sock instance if it dies.

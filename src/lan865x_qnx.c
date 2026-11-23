@@ -61,6 +61,14 @@
  */
 #define LAN865X_QNX_SPIN_MAX_US 100
 
+/*
+ * Time from CS_N low to the start of the exchange when the pin is driven
+ * here (lan865x_qnx_cs_open()). The data sheet (Table 9-9) asks for far
+ * less; this is a wide margin that holds however soon the SPI controller
+ * starts its clock.
+ */
+#define LAN865X_QNX_CS_SETUP_NS 1000
+
 /* Pulse codes on the private channel. */
 enum {
 	LAN865X_QNX_PULSE_IRQ = _PULSE_CODE_MINAVAIL,
@@ -84,6 +92,9 @@ struct lan865x_qnx {
 	unsigned int reset_func; /* pin functions before gpio_open */
 	unsigned int irq_func;
 	struct sigevent irq_ev; /* registered with the kernel for rpi_gpio */
+	bool cs_on; /* CS_N driven here, see lan865x_qnx_cs_open() */
+	unsigned int cs_gpio;
+	unsigned int cs_func;
 
 	bool tick_on;
 	timer_t tick;
@@ -154,6 +165,11 @@ lan865x_qnx_gpio_msg(int fd, unsigned int subtype, unsigned int gpio,
 static void
 lan865x_qnx_gpio_close(struct lan865x_qnx *q)
 {
+	/* The SPI controller drives CS_N again, and leaves it high. */
+	if (q->cs_on)
+		(void)lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_SET_SELECT,
+		    q->cs_gpio, q->cs_func, NULL);
+	q->cs_on = false;
 	/* Closing the connection makes rpi_gpio drop the event. */
 	(void)lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_SET_SELECT, q->irq_gpio,
 	    q->irq_func, NULL);
@@ -285,13 +301,15 @@ lan865x_qnx_spi_query(const char *path, struct lan865x_qnx_spi_info *info)
 
 /*
  * One DCMD_SPI_DATA_XCHNG is one CS-low period. io-spi sends the buffer
- * and overwrites it with what it received.
+ * and overwrites it with what it received. When CS_N is driven here, it
+ * goes low before the exchange and high after it; the controller's own
+ * chip select does not reach the pin then.
  */
 static int
 lan865x_qnx_xfer(void *arg, const uint8_t *tx, uint8_t *rx, size_t len)
 {
 	struct lan865x_qnx *q = arg;
-	int error;
+	int error, error2;
 
 	if (q->spi_fd == -1)
 		return (ENXIO);
@@ -300,8 +318,21 @@ lan865x_qnx_xfer(void *arg, const uint8_t *tx, uint8_t *rx, size_t len)
 
 	q->xchng->nbytes = (uint32_t)len;
 	memcpy(q->xchng->data, tx, len);
+	if (q->cs_on) {
+		error = lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_WRITE,
+		    q->cs_gpio, 0, NULL);
+		if (error != 0)
+			return (error);
+		(void)nanospin_ns(LAN865X_QNX_CS_SETUP_NS);
+	}
 	error = devctl(q->spi_fd, DCMD_SPI_DATA_XCHNG, q->xchng,
 	    sizeof(*q->xchng) + len, NULL);
+	if (q->cs_on) {
+		error2 = lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_WRITE,
+		    q->cs_gpio, 1, NULL);
+		if (error == EOK)
+			error = error2;
+	}
 	if (error != EOK)
 		return (error);
 	memcpy(rx, q->xchng->data, len);
@@ -419,6 +450,34 @@ out_reset_func:
 out_close:
 	close(fd);
 	return (error);
+}
+
+int
+lan865x_qnx_cs_open(struct lan865x_qnx *q, unsigned int cs_gpio)
+{
+	int error;
+
+	if (q->gpio_fd == -1)
+		return (ENXIO);
+	if (q->cs_on || cs_gpio >= RPI_GPIO_NUM || cs_gpio == q->reset_gpio ||
+	    cs_gpio == q->irq_gpio)
+		return (EINVAL);
+
+	/* rpi_gpio sets the level of outputs only; see gpio_open. */
+	error = lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_SET_SELECT, cs_gpio,
+	    RPI_GPIO_FUNC_OUT, &q->cs_func);
+	if (error != 0)
+		return (error);
+	error = lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_WRITE, cs_gpio, 1,
+	    NULL);
+	if (error != 0) {
+		(void)lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_SET_SELECT,
+		    cs_gpio, q->cs_func, NULL);
+		return (error);
+	}
+	q->cs_gpio = cs_gpio;
+	q->cs_on = true;
+	return (0);
 }
 
 int

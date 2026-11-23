@@ -36,6 +36,7 @@ to change one, unload the driver and load it again.
 | `hw.lan865x.spi_hz` | `15000000` | SPI clock in Hz, at most 25 MHz |
 | `hw.lan865x.irq_gpio` | `6` | GPIO number of the chip's IRQ_N pin |
 | `hw.lan865x.reset_gpio` | `5` | GPIO number of the chip's RESET_N pin |
+| `hw.lan865x.cs_gpio` | `-1` | `-1`: the SPI controller drives chip select. For an SPI driver that cannot give the chip a set-up time from CS_N low to the first clock edge, the GPIO number of the chip select pin of `hw.lan865x.spi` (CE1 is GPIO7, CE0 GPIO8): the driver then drives CS_N from it itself. The pin gets its previous function back when the driver detaches; io-sock stopped by a signal does not detach it, so the pin then stays an output held high (chip not selected) until the driver takes it again |
 | `hw.lan865x.mac` | `02:00:00:00:00:01` | MAC address of `lan865x0`; the chip has none of its own, so give every node its own |
 | `hw.lan865x.plca_id` | `255` | PLCA node ID: `0` coordinator, `1` to `254` follower, `255` PLCA off (CSMA/CD) |
 | `hw.lan865x.plca_count` | `8` | PLCA node count, used by the coordinator only |
@@ -46,7 +47,7 @@ to change one, unload the driver and load it again.
 | `hw.lan865x.backend` | `spi` | `spi`: the chip on SPI; `sim`: the simulated chip, in a `make SIM=1` build only |
 | `hw.lan865x.verbose` | `0` | `1`: log the settings at load, and the interface going up and down |
 
-The driver also uses QNX's rpi_gpio resource manager for the two pins, so
+The driver also uses QNX's rpi_gpio resource manager for the pins, so
 `rpi_gpio` must be running (it is on the Raspberry Pi 4 QNX image).
 
 ## Loading the driver

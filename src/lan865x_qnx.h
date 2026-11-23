@@ -57,10 +57,10 @@ int lan865x_qnx_create(struct lan865x_qnx **qp);
 
 /*
  * Releases everything lan865x_qnx_create() and the _open() functions set
- * up: closes the devices, deletes the timer, puts the two pins back to
- * the functions they had before lan865x_qnx_gpio_open() (their pull
- * settings stay), and frees q. Called at detach after the worker thread
- * has stopped. q may be NULL.
+ * up: closes the devices, deletes the timer, puts the pins back to the
+ * functions they had before lan865x_qnx_gpio_open() and
+ * lan865x_qnx_cs_open() (their pull settings stay), and frees q. Called
+ * at detach after the worker thread has stopped. q may be NULL.
  */
 void lan865x_qnx_destroy(struct lan865x_qnx *q);
 
@@ -101,6 +101,18 @@ int lan865x_qnx_spi_query(const char *path, struct lan865x_qnx_spi_info *info);
  */
 int lan865x_qnx_gpio_open(struct lan865x_qnx *q, unsigned int reset_gpio,
     unsigned int irq_gpio);
+
+/*
+ * Takes cs_gpio through rpi_gpio as an output driven high and from then
+ * on drives CS_N from it around each transfer, with a set-up time before
+ * the first clock edge that does not depend on how fast the SPI
+ * controller starts. The pin must be the one the SPI controller's own
+ * chip select would use; once it is an output, the controller's chip
+ * select no longer reaches it. The pin may drive low briefly as it
+ * becomes an output, so call this before resetting the chip. Needs
+ * lan865x_qnx_gpio_open(). Called at attach.
+ */
+int lan865x_qnx_cs_open(struct lan865x_qnx *q, unsigned int cs_gpio);
 
 /* Sets *asserted to whether IRQ_N is low now. Worker thread. */
 int lan865x_qnx_irq_asserted(struct lan865x_qnx *q, bool *asserted);

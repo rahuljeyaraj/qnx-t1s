@@ -21,6 +21,12 @@ hw.lan865x.spi_hz="15000000"
 hw.lan865x.irq_gpio="6"
 hw.lan865x.reset_gpio="5"
 
+# -1 = the SPI controller drives the chip select pin. For an SPI driver
+# that cannot give the chip a set-up time from CS_N low to the first clock
+# edge, set the GPIO number of the chip select pin of the io-spi device
+# above (CE1 is GPIO7): the driver then drives CS_N from it itself.
+hw.lan865x.cs_gpio="-1"
+
 # MAC address of lan865x0. The chip has no address of its own. The default
 # is a locally administered example address: give each node a unique one.
 hw.lan865x.mac="02:00:00:00:00:01"
