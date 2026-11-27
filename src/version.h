@@ -11,6 +11,6 @@
  * the load message and the hw.lan865x.version sysctl show it, and release
  * tags must match it.
  */
-#define LAN865X_VERSION "0.0.0"
+#define LAN865X_VERSION "0.1.0"
 
 #endif /* LAN865X_VERSION_H */
