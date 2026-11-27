@@ -12,62 +12,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The first release.
+
 ### Added
 
-- Build system and an empty driver module: `devs-lan865x.so` loads into
-  io-sock and creates the `lan865x0` interface, with its MAC address
-  taken from an io-sock configuration file.
-- Host unit tests for the TC6 header and footer encoding (`make check`).
-- TC6 register access through control transactions, with protected
-  mode, tested on the host against a simulated LAN8650/1.
-- QNX platform layer: SPI through io-spi, and the reset and interrupt
-  pins through QNX's rpi_gpio resource manager. Building now needs
-  `sys/rpi_gpio.h` from QNX's rpi-gpio project (`make RPI_GPIO_INC=...`).
-- `t1s-spi-check`, a tool for the Raspberry Pi that checks the SPI bus
-  and the two GPIO pins with two jumper wires before the MAC-PHY is
-  connected, and reads the MAC-PHY's identification registers once it
-  is. See `docs/hardware-setup.md`.
-- TC6 data transactions: Ethernet frames sent and received in chunks,
-  with transmit credits and the FCS of received frames checked. Tested
-  on the host against the simulator, including two simulated nodes
-  exchanging frames.
-- LAN8650/1 chip layer: reset through RESET_N, identification of
-  silicon B0 and B1, the AN1760 configuration, the MAC address filter,
-  PLCA coordinator or follower with collision detection, interrupt
-  masks, extended status and link state. Tested on the host against the
-  simulator, register write by register write.
-- The io-sock interface: loading the driver now resets, identifies and
-  configures the LAN8650/1 and creates `lan865x0`, which sends and
-  receives frames. A worker thread services the chip on its interrupt.
-  `hw.lan865x.stats.*` sysctls show the protocol and chip error
-  counters. If no chip answers, the load fails with a log line and
-  io-sock keeps running.
-- `make SIM=1` builds the driver with the simulated LAN8650/1 and a
-  second node on its wire that answers ARP and ping, selected with
-  `hw.lan865x.backend="sim"`, to try the driver without hardware.
-- Recovery: when the chip resets itself the driver configures it again
-  and brings the link back; when it stops answering, the link goes down
-  and the driver probes it every second, then configures it again. A
-  driver built with `make SIM=1` has `hw.lan865x.sim.*` sysctls that
-  make the simulated chip reset, fall silent, flip bits on MISO, receive
-  a burst of frames or lose an interrupt.
-- Error events the chip reports in its extended status are logged: the
-  first of each kind always, later ones at most a few per second.
-  Frames lost to a full receive buffer in the chip count as input queue
-  drops.
+- `devs-lan865x.so`, an io-sock driver module for one Microchip LAN8650
+  or LAN8651 10BASE-T1S MAC-PHY on SPI, through io-spi, with its RESET_N
+  and IRQ_N pins through QNX's `rpi_gpio` resource manager. Loading it
+  resets the chip through RESET_N, identifies it (silicon B0 or B1),
+  applies the configuration from Microchip's application note AN1760
+  and creates the Ethernet interface `lan865x0`. If no chip answers,
+  the load fails with a log line and io-sock keeps running.
+- The OPEN Alliance TC6 protocol: register access through control
+  transactions, with protected mode as an option, and Ethernet frames
+  through data transactions of 64-byte chunks, within the chip's
+  transmit credit, with the FCS of received frames checked.
+- PLCA as coordinator or follower, with collision detection switched to
+  match, or PLCA off (CSMA/CD). The link follows the PLCA status.
+- The station MAC address, promiscuous mode and the MTU through
+  `ifconfig`; every multicast frame is received.
+- Settings in the io-sock configuration file (`hw.lan865x.*`): SPI
+  device and clock (20 MHz by default), the GPIO pins, the MAC address,
+  the PLCA node ID, node count and timers, protected mode and logging.
+  `config/lan865x.conf.example` lists them all with their defaults.
 - `hw.lan865x.cs_gpio` lets the driver drive the chip select pin itself
   as a GPIO, with a set-up time before the first clock edge, for SPI
-  drivers that cannot give the chip one. The default, `-1`, leaves chip
-  select to the SPI controller.
-- The SPI clock, `hw.lan865x.spi_hz`, defaults to 20 MHz. Faster clocks
-  up to the chip's 25 MHz leave the host less time to sample MISO than
-  the chip's output delay allows (LAN8650/1 data sheet, Table 9-9).
-- `docs/testing.md`: the host tests, the simulator's fault switches and
-  the checks to run on the target. `docs/usage.md` describes running the
-  driver under plms, which restarts its io-sock instance if it dies.
-- `docs/hardware-setup.md` describes wiring the Two-Wire ETH Click to the
-  Raspberry Pi 4, terminating the 10BASE-T1S bus, and the values
-  `t1s-spi-check regs` reads from a LAN8651 B1. `docs/testing.md` adds
-  the chip reset and bus wire checks on hardware.
+  drivers that cannot give the chip one. By default the SPI controller
+  drives chip select.
+- Recovery without help: when the chip resets itself or reports an
+  error that needs a reset, the driver configures it again with the
+  current settings and brings the link back; when it stops answering,
+  the link goes down, waiting frames are dropped, and the driver probes
+  it every second until it answers, then configures it again.
+- `hw.lan865x.stats.*` sysctls with the protocol and chip error
+  counters, `hw.lan865x.version`, and the interface counters
+  (`netstat -in`). Error events the chip reports are logged: the first
+  of each kind always, later ones at most a few times a second.
+- `make SIM=1` builds the driver with a simulated LAN8650/1 and a second
+  node on its wire that answers ARP and ping, selected with
+  `hw.lan865x.backend="sim"`, to try the driver without hardware. Its
+  `hw.lan865x.sim.*` sysctls make the simulated chip reset, fall
+  silent, flip bits on MISO, receive a burst of frames or lose an
+  interrupt.
+- `t1s-spi-check`, a tool for the Raspberry Pi that checks the SPI bus
+  and the two GPIO pins with jumper wires before the MAC-PHY is
+  connected, reads its identification registers once it is, and checks
+  that data transfers reach the chip undamaged.
+- Host tests of the TC6 core, the chip layer, the interface state
+  machine and the simulator (`make check`), which need no SDP.
+- Documents in `docs/` on building, wiring the Two-Wire ETH Click and the
+  bus, usage, running under `plms`, the architecture, the code ported
+  from Apache NuttX and Zephyr, and testing.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main
