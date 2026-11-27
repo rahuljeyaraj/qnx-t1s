@@ -153,19 +153,11 @@ undefined-behaviour sanitizers. See [build.md](build.md) and
 
 ## Where the code comes from
 
-| Files | Origin |
-|---|---|
-| `src/oa_tc6.c`, `src/oa_tc6.h` | Ported from Apache NuttX `drivers/net/oa_tc6/oa_tc6.c` and `oa_tc6.h`, commit `10334173310f4375fff4831c039d641dfb27b167`, Apache-2.0 |
-| `src/lan865x.c`, `src/lan865x_reg.h` | Ported from Apache NuttX `drivers/net/oa_tc6/oa_tc6_lan865x.c` and `oa_tc6_lan865x.h`, same commit, Apache-2.0 |
-| `src/lan865x_an1760.c` | Ported from Zephyr `drivers/ethernet/phy/phy_microchip_t1s.c`, commit `c4647e2491ff956f312fe6935ef3fe98623a12eb`, Apache-2.0 (Microchip Technology Inc.) |
-| `src/plca.c`, `src/plca.h` | Ported from Zephyr `drivers/ethernet/phy/phy_oa_tc14_plca.c` and `phy_oa_tc14_plca.h`, same commit, Apache-2.0 |
-| All other files | Written for this project, Apache-2.0 |
-
-Ported code arrives in two commits: the upstream files unchanged
-(`import:`), then the port, so the second diff shows every change. The
-ported files keep the upstream copyright and licence notice, and
-[NOTICE](../NOTICE) carries the NuttX attribution.
-
-The driver contains no code from GPL drivers or from vendor code that is
-not open source. Behaviour follows the TC6 specification and the
-LAN8650/1 data sheet, and comments cite their sections.
+The TC6 core and parts of the chip layer are ported from Apache NuttX,
+the AN1760 configuration and the PLCA set-up from Zephyr, both
+Apache-2.0; everything else is written for this project.
+[porting.md](porting.md) lists the files, the upstream commits and what
+the port changed. The driver contains no code from GPL drivers or from
+vendor code that is not open source. Behaviour follows the TC6
+specification and the LAN8650/1 data sheet, and comments cite their
+sections.
