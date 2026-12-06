@@ -101,7 +101,11 @@ Give the chip its set-up time in one of two ways:
   `cs_delay=1000` to the `[dev]` section of `dev1` in its configuration
   file.
 - `hw.lan865x.cs_gpio="7"` ([usage.md](usage.md)): the driver drives
-  CE1 as a GPIO itself.
+  CE1 as a GPIO itself. Use it only when the MAC-PHY is the only device
+  on SPI0. io-spi does not hold the bus while the driver holds CS_N
+  low. A transfer to another device on SPI0, such as a CAN controller
+  on CE0, then also reaches the MAC-PHY. The chip reads it as its own
+  and can reset itself.
 
 Without a set-up time, `t1s-spi-check stress` can fail with damaged
 headers in chunk 0 or with LOFE. With either of the two, it passes, also
