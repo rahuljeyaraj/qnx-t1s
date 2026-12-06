@@ -133,6 +133,10 @@ for a reset`.
   it, and reads the chip's version register; once the chip answers, it
   is reset and configured again, and the link comes back.
 
+The driver resets the chip through RESET_N. Before each reset it makes
+that pin an output again, in case another program changed the pin's
+function since the driver loaded.
+
 The interface can be set down or up meanwhile; the driver applies it
 when the chip is back. [architecture.md](architecture.md#interface-states)
 has the full state table.

@@ -355,13 +355,27 @@ lan865x_qnx_delay_us(void *arg, uint32_t us)
 		;
 }
 
+/*
+ * rpi_gpio sets the level of outputs only, and any program can change a
+ * pin's function. If one has made RESET_N an input since gpio_open, every
+ * reset would fail and the chip could not be configured again, so the pin
+ * is made an output again before each reset. Making it an output may
+ * drive the old level for a moment, before the reset itself.
+ */
 static int
 lan865x_qnx_reset_pin(void *arg, bool assert)
 {
 	struct lan865x_qnx *q = arg;
+	int error;
 
 	if (q->gpio_fd == -1)
 		return (ENXIO);
+	if (assert) {
+		error = lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_SET_SELECT,
+		    q->reset_gpio, RPI_GPIO_FUNC_OUT, NULL);
+		if (error != 0)
+			return (error);
+	}
 	return (lan865x_qnx_gpio_msg(q->gpio_fd, RPI_GPIO_WRITE, q->reset_gpio,
 	    assert ? 0 : 1, NULL));
 }

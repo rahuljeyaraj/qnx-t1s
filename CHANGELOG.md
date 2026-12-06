@@ -45,7 +45,9 @@ The first release.
   error that needs a reset, the driver configures it again with the
   current settings and brings the link back; when it stops answering,
   the link goes down, waiting frames are dropped, and the driver probes
-  it every second until it answers, then configures it again.
+  it every second until it answers, then configures it again. Before
+  each reset it makes RESET_N an output again, in case another program
+  changed the pin.
 - `hw.lan865x.stats.*` sysctls with the protocol and chip error
   counters, `hw.lan865x.version`, and the interface counters
   (`netstat -in`). Error events the chip reports are logged: the first
