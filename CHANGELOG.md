@@ -38,7 +38,9 @@ The first release.
 - `hw.lan865x.cs_gpio` lets the driver drive the chip select pin itself
   as a GPIO, with a set-up time before the first clock edge, for SPI
   drivers that cannot give the chip one. By default the SPI controller
-  drives chip select.
+  drives chip select. Use it only when the MAC-PHY is the only device
+  on its SPI bus. io-spi does not hold the bus while the driver holds
+  CS_N low, so a transfer to another device can reach the chip.
 - Recovery without help: when the chip resets itself or reports an
   error that needs a reset, the driver configures it again with the
   current settings and brings the link back; when it stops answering,

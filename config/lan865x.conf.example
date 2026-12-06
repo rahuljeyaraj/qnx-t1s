@@ -24,7 +24,10 @@ hw.lan865x.reset_gpio="5"
 # -1 = the SPI controller drives the chip select pin. For an SPI driver
 # that cannot give the chip a set-up time from CS_N low to the first clock
 # edge, set the GPIO number of the chip select pin of the io-spi device
-# above (CE1 is GPIO7): the driver then drives CS_N from it itself.
+# above (CE1 is GPIO7): the driver then drives CS_N from it itself. Use it
+# only when the MAC-PHY is the only device on its SPI bus. io-spi does not
+# hold the bus while the driver holds CS_N low, so a transfer to another
+# device on the bus can run then, and the MAC-PHY reads it as its own.
 hw.lan865x.cs_gpio="-1"
 
 # MAC address of lan865x0. The chip has no address of its own. The default
