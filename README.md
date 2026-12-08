@@ -46,9 +46,11 @@ minor versions; [CHANGELOG.md](CHANGELOG.md) says what changed.
 
 Tested with: QNX SDP 8.0 and the QNX SDP 8.0 Quick Start Target Image
 for the Raspberry Pi 4, on a Raspberry Pi 4 Model B, with a Two-Wire ETH
-Click carrying a LAN8651 silicon B1 (DEVID revision 2), on a two-node
-bus with a Microchip EVB-LAN8670-USB as the other node, with PLCA off
-and with the Pi as a PLCA follower; and with the simulated chip, every
+Click carrying a LAN8651 silicon B1 (DEVID revision 2). On a two-node
+bus with a Microchip EVB-LAN8670-USB as the other node, with PLCA off.
+On a three-node bus with the EVB-LAN8670-USB and an ESP32-S3 with a
+second Two-Wire ETH Click, with PLCA on and the Pi once as the PLCA
+coordinator and once as a follower. And with the simulated chip, every
 check in [docs/testing.md](docs/testing.md). Wiring and bus set-up:
 [docs/hardware-setup.md](docs/hardware-setup.md).
 
@@ -102,10 +104,9 @@ documents:
 
 ## Known limitations
 
-- On hardware the driver has run with one LAN8651 silicon B1, on a bus
-  of two nodes, with PLCA off and as a PLCA follower. Not yet run on
-  hardware: the Pi as PLCA coordinator (`hw.lan865x.plca_id="0"`), a bus
-  with more than two nodes, protected register access
+- On hardware the driver has run with one LAN8651 silicon B1, on buses
+  of two and three nodes, with PLCA off, as the PLCA coordinator and as
+  a follower. Not yet run on hardware: protected register access
   (`hw.lan865x.protected="1"`), silicon B0, and a restart under `plms`;
   these are tested with the simulated chip only.
 - One chip per io-sock instance: the driver always creates `lan865x0`
