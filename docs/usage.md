@@ -124,9 +124,10 @@ log line, such as `lan865x0: UP -> REINIT: chip reset itself or asked
 for a reset`.
 
 - **The chip reset itself**, or reports an internal error after which
-  it needs a reset: the link goes down, the driver resets and configures
-  the chip again with the current settings (address, promiscuous mode,
-  PLCA), and the link comes back. The frame being sent is sent again.
+  it needs a reset, or a transmit buffer underflow: the link goes
+  down, the driver resets and configures the chip again with the
+  current settings (address, promiscuous mode, PLCA), and the link
+  comes back. The frame being sent is sent again.
 - **The chip stops answering** (three failed transfers in a row): the
   link goes down and frames waiting to be sent are dropped. Every second
   the driver sets the SPI mode again, in case another program changed
