@@ -4,7 +4,7 @@
 # Example io-sock configuration file for devs-lan865x.so. Pass it to
 # io-sock with -o config=<file>, for example:
 #
-#   io-sock -o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
+#   io-sock -o prefix=/t1s,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
 #
 # Format, set by io-sock: one name="value" per line with no spaces, and
 # comment lines starting with '#'. Each setting below shows its default;

@@ -65,9 +65,9 @@ Then, as root, start a separate io-sock instance for the driver, so the
 system's network stack is not affected:
 
 ```sh
-io-sock -o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
-SOCK=/alt ifconfig lan865x0 192.0.2.1/24 up
-SOCK=/alt ping 192.0.2.2
+io-sock -o prefix=/t1s,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
+SOCK=/t1s ifconfig lan865x0 192.0.2.1/24 up
+SOCK=/t1s ping 192.0.2.2
 ```
 
 `slog2info` shows the driver's load line, such as

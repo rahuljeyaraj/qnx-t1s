@@ -56,28 +56,28 @@ Start a separate io-sock instance for the driver, so the system's main
 network stack is not affected while you try it:
 
 ```sh
-io-sock -o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
+io-sock -o prefix=/t1s,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so
 ```
 
 io-sock goes to the background by itself. Tools reach the instance by
 its prefix, through the `SOCK` environment variable:
 
 ```sh
-SOCK=/alt ifconfig lan865x0 192.0.2.1/24 up
-SOCK=/alt ping 192.0.2.2
-SOCK=/alt netstat -in
+SOCK=/t1s ifconfig lan865x0 192.0.2.1/24 up
+SOCK=/t1s ping 192.0.2.2
+SOCK=/t1s netstat -in
 ```
 
 To load the driver into an io-sock instance that is already running:
 
 ```sh
-mount -T io-sock -o prefix=/alt /path/to/devs-lan865x.so
+mount -T io-sock -o prefix=/t1s /path/to/devs-lan865x.so
 ```
 
 To unload it, which removes `lan865x0` and turns the chip's MAC off:
 
 ```sh
-umount /alt/dev/io-sock/devs-lan865x.so
+umount /t1s/dev/io-sock/devs-lan865x.so
 ```
 
 Stopping the io-sock instance removes the driver as well.
@@ -109,8 +109,8 @@ The counters of the TC6 protocol and of the chip's status registers are
 sysctls:
 
 ```sh
-SOCK=/alt sysctl hw.lan865x.stats
-SOCK=/alt sysctl hw.lan865x.version
+SOCK=/t1s sysctl hw.lan865x.stats
+SOCK=/t1s sysctl hw.lan865x.version
 ```
 
 `hw.lan865x.stats` covers SPI errors, damaged headers and footers,
@@ -149,14 +149,14 @@ the component sets the address after each start:
 component "t1s_sock" {
     task "main" {
         command = "/system/bin/io-sock"
-        args = "-o prefix=/alt,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so"
+        args = "-o prefix=/t1s,config=/path/to/lan865x.conf -d /path/to/devs-lan865x.so"
         exec()
     }
     task "addr" {
         command = "/system/bin/ifconfig"
         args = "lan865x0 192.0.2.1/24 up"
-        env = ["SOCK=/alt"]
-        waitfor_pathname("/alt/dev/socket", 100, 5000)
+        env = ["SOCK=/t1s"]
+        waitfor_pathname("/t1s/dev/socket", 100, 5000)
         exec_expect_exit(0, 5000)
     }
     task "recovery" {
@@ -203,12 +203,12 @@ hw.lan865x.mac="02:00:00:00:00:01"
 Then on the target:
 
 ```sh
-io-sock -o prefix=/alt,config=/path/to/sim.conf -d /path/to/devs-lan865x.so
-SOCK=/alt ifconfig lan865x0 192.0.2.1/24 up
-SOCK=/alt ping -c 5 192.0.2.2
+io-sock -o prefix=/t1s,config=/path/to/sim.conf -d /path/to/devs-lan865x.so
+SOCK=/t1s ifconfig lan865x0 192.0.2.1/24 up
+SOCK=/t1s ping -c 5 192.0.2.2
 ```
 
-The pings are answered, and `SOCK=/alt netstat -in` shows the frames.
+The pings are answered, and `SOCK=/t1s netstat -in` shows the frames.
 The simulator does not model timing, so it says nothing about how the
 driver performs on the real chip. A `SIM=1` build still drives the real
 chip with `hw.lan865x.backend="spi"`. Its fault switches, which make the
