@@ -42,12 +42,14 @@ The first release.
   on its SPI bus. io-spi does not hold the bus while the driver holds
   CS_N low, so a transfer to another device can reach the chip.
 - Recovery without help: when the chip resets itself or reports an
-  error that needs a reset, the driver configures it again with the
-  current settings and brings the link back; when it stops answering,
-  the link goes down, waiting frames are dropped, and the driver probes
-  it every second until it answers, then configures it again. Before
-  each reset it makes RESET_N an output again, in case another program
-  changed the pin.
+  error that needs a reset, or a transmit buffer underflow, which a
+  LAN8651 B1 reports on a CSMA/CD bus filled close to 10 Mbit/s and
+  then again for every frame until it is reset, the driver configures
+  it again with the current settings and brings the link back; when it
+  stops answering, the link goes down, waiting frames are dropped, and
+  the driver probes it every second until it answers, then configures
+  it again. Before each reset it makes RESET_N an output again, in case
+  another program changed the pin.
 - `hw.lan865x.stats.*` sysctls with the protocol and chip error
   counters, `hw.lan865x.version`, and the interface counters
   (`netstat -in`). Error events the chip reports are logged: the first

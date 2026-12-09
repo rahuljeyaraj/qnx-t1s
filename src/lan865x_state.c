@@ -203,9 +203,10 @@ lan865x_if_errors(const struct oa_tc6_counters *tc,
 }
 
 /*
- * TXPE means the driver broke the chunk rules and TXBUE should not
- * happen without cut-through, which the driver does not use; both are
- * logged so that such a bug shows.
+ * TXPE means the driver broke the chunk rules; it is logged so that such
+ * a bug shows. TXBUE should not happen without cut-through, which the
+ * driver does not use, but a chip on a full CSMA/CD bus reports it, and
+ * the driver resets the chip after it (lan865x_handle_exst()).
  */
 static const struct {
 	const char *text;

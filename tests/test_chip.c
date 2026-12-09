@@ -736,6 +736,18 @@ test_exst(void)
 	lan865x_get_counters(&chip, &cnt);
 	T_EQ_U32(cnt.uv18, 1);
 	T_EQ_U32(cnt.fatal, 1);
+
+	/*
+	 * A transmit buffer underflow needs a reset too: without cut-through
+	 * it means the chip's transmit path is broken.
+	 */
+	sim_poke(&sim, 0, 0x0008, 0x00000004); /* TXBUE */
+	T_ASSERT(lan865x_handle_exst(&chip, &reinit) == 0);
+	T_ASSERT(reinit);
+	T_EQ_U32(sim_peek(&sim, 0, 0x0008), 0);
+	lan865x_get_counters(&chip, &cnt);
+	T_EQ_U32(cnt.txbue, 1);
+	T_EQ_U32(cnt.fatal, 1);
 }
 
 /* The chip reset itself: RESETC asks for a re-initialisation. */

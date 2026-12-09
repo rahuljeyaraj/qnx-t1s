@@ -82,6 +82,9 @@
 #define LAN865X_STATUS1_NEEDS_RESET                        \
 	(LAN865X_STATUS1_BUSER | LAN865X_STATUS1_FSMSTER | \
 	    LAN865X_STATUS1_TXNER | LAN865X_STATUS1_RXNER)
+/* The OA_STATUS0 events after which the chip is reset and set up again. */
+#define LAN865X_STATUS0_NEEDS_RESET \
+	(OA_TC6_STATUS0_RESETC | OA_TC6_STATUS0_TXBUE)
 #define LAN865X_IMASK1                                          \
 	(LAN865X_IMASK1_WRITABLE &                              \
 	    ~(LAN865X_IMASK1_BUSERM | LAN865X_IMASK1_FSMSTERM | \
@@ -335,6 +338,14 @@ lan865x_set_plca(struct lan865x *sc, const struct lan865x_plca *plca)
  * bits that were set, which clears exactly those (W1C, DS 11.1.6, 11.1.7);
  * a bit set in between stays for the next EXST. PHYINT and SEV are
  * read-only and ignore the write.
+ *
+ * A reset is asked for when the chip reset itself, after an internal
+ * error the data sheet asks a reset for, and after a transmit buffer
+ * underflow. TXBUE can only happen with transmit cut-through (TC6
+ * 7.3.8.3, DS 5.2.4.2), which the driver does not use. On a CSMA/CD bus
+ * filled close to its 10 Mbit/s, a LAN8651 B1 reports it with TXNER, and
+ * also alone, after which it reports it again for frame after frame,
+ * thousands of times a second, until it is reset.
  */
 int
 lan865x_handle_exst(struct lan865x *sc, bool *reinit)
@@ -366,7 +377,7 @@ lan865x_handle_exst(struct lan865x *sc, bool *reinit)
 	c->fatal += (st[1] & LAN865X_STATUS1_NEEDS_RESET) != 0;
 	c->uv18 += (st[1] & LAN865X_STATUS1_UV18) != 0;
 	c->ecc += (st[1] & LAN865X_STATUS1_ECC) != 0;
-	*reinit = (st[0] & OA_TC6_STATUS0_RESETC) != 0 ||
+	*reinit = (st[0] & LAN865X_STATUS0_NEEDS_RESET) != 0 ||
 	    (st[1] & LAN865X_STATUS1_NEEDS_RESET) != 0;
 	return (0);
 }
