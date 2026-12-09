@@ -50,9 +50,9 @@ Start it in its own instance, so the system's network stack is not
 affected:
 
 ```sh
-io-sock -o prefix=/alt,config=/path/to/sim.conf -d /path/to/devs-lan865x.so
-SOCK=/alt ifconfig lan865x0 192.0.2.1/24 up
-SOCK=/alt ping -c 5 192.0.2.2
+io-sock -o prefix=/t1s,config=/path/to/sim.conf -d /path/to/devs-lan865x.so
+SOCK=/t1s ifconfig lan865x0 192.0.2.1/24 up
+SOCK=/t1s ping -c 5 192.0.2.2
 ```
 
 ### Fault switches
@@ -69,13 +69,13 @@ them once a second at the latest.
 | `hw.lan865x.sim.rx_burst=<n>` | `n` full-size frames arrive from the wire at once, more than the chip's receive buffer holds |
 | `hw.lan865x.sim.irq_lose=<n>` | The next `n` times the chip asserts IRQ_N, the driver misses it |
 
-Set them with `SOCK=/alt sysctl -w hw.lan865x.sim.reset=1`. The driver
+Set them with `SOCK=/t1s sysctl -w hw.lan865x.sim.reset=1`. The driver
 logs each fault it applies (`simulator: ...`), and its own reaction;
 read them with `slog2info`.
 
 ### Checks
 
-Run a ping during each one (`SOCK=/alt ping -c 20 192.0.2.2`).
+Run a ping during each one (`SOCK=/t1s ping -c 20 192.0.2.2`).
 
 | Check | Pass |
 |---|---|
@@ -84,9 +84,9 @@ Run a ping during each one (`SOCK=/alt ping -c 20 192.0.2.2`).
 | `flip=10` with `ping -s 1000` | Every reply that arrives is valid (ping reports no wrong data); `Ierrs` and `hw.lan865x.stats.rx_fcs_err` or `ftr_parity` grow; the link stays up |
 | `rx_burst=10` | `chip reported a receive buffer overflow` in the log; `Idrop` and `hw.lan865x.stats.rxboe` grow; pings still answered |
 | `irq_lose=1` | Every ping is answered; one reply is late, picked up by the driver's one-second tick |
-| Unload during traffic: `umount /alt/dev/io-sock/devs-lan865x.so` during `ping -i 0.002`, with switches on | `umount` returns 0 and io-sock keeps running; `mount -T io-sock -o prefix=/alt <path>` loads it again and pings work. Repeat a few times |
-| Kill during traffic: `kill <pid>` of the `/alt` instance | The instance ends; the system's io-sock, its interfaces and remote logins are unaffected |
-| Restart under plms ([usage.md](usage.md#running-under-plms)): `kill -SEGV <pid>` of the `/alt` instance during a ping | plms starts a new instance with a new pid, `lan865x0` has its address again, and a new ping is answered. The system's network stack is unaffected throughout |
+| Unload during traffic: `umount /t1s/dev/io-sock/devs-lan865x.so` during `ping -i 0.002`, with switches on | `umount` returns 0 and io-sock keeps running; `mount -T io-sock -o prefix=/t1s <path>` loads it again and pings work. Repeat a few times |
+| Kill during traffic: `kill <pid>` of the `/t1s` instance | The instance ends; the system's io-sock, its interfaces and remote logins are unaffected |
+| Restart under plms ([usage.md](usage.md#running-under-plms)): `kill -SEGV <pid>` of the `/t1s` instance during a ping | plms starts a new instance with a new pid, `lan865x0` has its address again, and a new ping is answered. The system's network stack is unaffected throughout |
 
 Find the instance's pid as root with `pidin -f an`; io-sock started
 from a shell goes to the background, so `$!` is not its pid.
