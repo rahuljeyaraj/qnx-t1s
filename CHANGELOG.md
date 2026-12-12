@@ -69,5 +69,8 @@ The first release.
 - Documents in `docs/` on building, wiring the Two-Wire ETH Click and the
   bus, usage, running under `plms`, the architecture, the code ported
   from Apache NuttX and Zephyr, and testing.
+- `config/secpol.txt.example`, the rules for an io-sock instance with this
+  driver in a QNX security policy, and how to run the instance without
+  root.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-t1s/commits/main
