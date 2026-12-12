@@ -106,9 +106,10 @@ documents:
 
 - On hardware the driver has run with one LAN8651 silicon B1, on buses
   of two and three nodes, with PLCA off, as the PLCA coordinator and as
-  a follower. Not yet run on hardware: protected register access
-  (`hw.lan865x.protected="1"`), silicon B0, and a restart under `plms`;
-  these are tested with the simulated chip only.
+  a follower. There `plms` has also started its io-sock instance again
+  after a kill. Not yet run on hardware: protected register access
+  (`hw.lan865x.protected="1"`) and silicon B0; these are tested with the
+  simulated chip only.
 - One chip per io-sock instance: the driver always creates `lan865x0`
   and reads its settings from `hw.lan865x.*`.
 - Raspberry Pi 4 Model B only: the pins go through QNX's `rpi_gpio`
