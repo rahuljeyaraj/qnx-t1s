@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="970" height="930" viewBox="0 0 970 930">
+<!--
+SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+SPDX-License-Identifier: Apache-2.0
+-->
+<style>
+text{font-family:"Segoe UI",Arial,sans-serif;fill:#1f2933}
+.title{font-size:20px;font-weight:600}
+.label{font-size:18px;font-weight:600}
+.box{font-size:17px;font-weight:600}
+.small{font-size:14px;fill:#52606d}
+.origin{font-size:15px;font-weight:600;fill:#2b7a4b}
+.tag{font-size:15px;font-weight:600;fill:#52606d;paint-order:stroke;stroke-width:5px;stroke-linejoin:round}
+.leg{font-size:16px;fill:#3e4c59}
+</style>
+<rect width="970" height="930" fill="#ffffff"/>
+<rect x="50" y="40" width="870" height="590" rx="12" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="74" y="72" text-anchor="start" class="title">io-sock for T1S</text>
+<rect x="80" y="92" width="810" height="46" rx="8" fill="#d3e4f8" stroke="#1f5aa6" stroke-width="2"/>
+<text x="485.0" y="121.0" text-anchor="middle" class="box">QNX network stack</text>
+<rect x="80" y="176" width="810" height="430" rx="12" fill="#faf8ff" stroke="#6b4fbb" stroke-width="2"/>
+<text x="866" y="205" text-anchor="end" class="label">devs-lan865x.so</text>
+<rect x="110" y="220" width="430" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="325.0" y="248.0" text-anchor="middle" class="box">io-sock glue</text>
+<text x="325.0" y="270.0" text-anchor="middle" class="small">the network interface lan865x0</text>
+<rect x="600" y="220" width="270" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="735.0" y="248.0" text-anchor="middle" class="box">State machine</text>
+<text x="735.0" y="270.0" text-anchor="middle" class="small">recovery after a fault</text>
+<rect x="280" y="318" width="590" height="64" rx="8" fill="#e7f5ec" stroke="#2b7a4b" stroke-width="2"/>
+<text x="410" y="346.0" text-anchor="middle" class="box">Chip layer</text>
+<text x="410" y="368.0" text-anchor="middle" class="small">chip set-up and PLCA</text>
+<text x="850" y="356.0" text-anchor="end" class="origin">from NuttX and Zephyr</text>
+<rect x="110" y="416" width="760" height="64" rx="8" fill="#e7f5ec" stroke="#2b7a4b" stroke-width="2"/>
+<text x="325" y="444.0" text-anchor="middle" class="box">TC6 protocol core</text>
+<text x="325" y="466.0" text-anchor="middle" class="small">frames into chunks, and back</text>
+<text x="850" y="454.0" text-anchor="end" class="origin">from NuttX</text>
+<rect x="110" y="514" width="430" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="325.0" y="542.0" text-anchor="middle" class="box">QNX platform layer</text>
+<text x="325.0" y="564.0" text-anchor="middle" class="small">SPI, pins and timer</text>
+<rect x="600" y="514" width="270" height="64" rx="8" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="735.0" y="542.0" text-anchor="middle" class="box">Simulated chip</text>
+<text x="735.0" y="564.0" text-anchor="middle" class="small">in place of the real chip, for tests</text>
+<path d="M 195 148 L 195 210" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 195 138 L 188 150 L 202 150 Z" fill="#7b8794"/>
+<path d="M 195 220 L 202 208 L 188 208 Z" fill="#7b8794"/>
+<path d="M 550 252.0 L 590 252.0" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 540 252.0 L 552 259.0 L 552 245.0 Z" fill="#7b8794"/>
+<path d="M 600 252.0 L 588 245.0 L 588 259.0 Z" fill="#7b8794"/>
+<path d="M 195 294 L 195 406" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 195 284 L 188 296 L 202 296 Z" fill="#7b8794"/>
+<path d="M 195 416 L 202 404 L 188 404 Z" fill="#7b8794"/>
+<text x="209" y="355.0" text-anchor="start" class="tag" style="stroke:#faf8ff">frames</text>
+<path d="M 410 294 L 410 308" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 410 284 L 403 296 L 417 296 Z" fill="#7b8794"/>
+<path d="M 410 318 L 417 306 L 403 306 Z" fill="#7b8794"/>
+<path d="M 410 392 L 410 406" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 410 382 L 403 394 L 417 394 Z" fill="#7b8794"/>
+<path d="M 410 416 L 417 404 L 403 404 Z" fill="#7b8794"/>
+<path d="M 325 490 L 325 504" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 325 480 L 318 492 L 332 492 Z" fill="#7b8794"/>
+<path d="M 325 514 L 332 502 L 318 502 Z" fill="#7b8794"/>
+<path d="M 735 490 L 735 504" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 735 480 L 728 492 L 742 492 Z" fill="#7b8794"/>
+<path d="M 735 514 L 742 502 L 728 502 Z" fill="#7b8794"/>
+<path d="M 210 588 L 210 682" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 210 578 L 203 590 L 217 590 Z" fill="#7b8794"/>
+<path d="M 210 692 L 217 680 L 203 680 Z" fill="#7b8794"/>
+<text x="224" y="665" text-anchor="start" class="tag" style="stroke:#ffffff">messages</text>
+<path d="M 440 588 L 440 682" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 440 578 L 433 590 L 447 590 Z" fill="#7b8794"/>
+<path d="M 440 692 L 447 680 L 433 680 Z" fill="#7b8794"/>
+<text x="454" y="665" text-anchor="start" class="tag" style="stroke:#ffffff">messages, pulses</text>
+<rect x="110" y="692" width="200" height="60" rx="8" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="210.0" y="718.0" text-anchor="middle" class="box">spi-bcm2711</text>
+<text x="210.0" y="740.0" text-anchor="middle" class="small">SPI</text>
+<rect x="340" y="692" width="200" height="60" rx="8" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="440.0" y="718.0" text-anchor="middle" class="box">rpi_gpio</text>
+<text x="440.0" y="740.0" text-anchor="middle" class="small">pins</text>
+<path d="M 210 762 L 210 798" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 210 752 L 203 764 L 217 764 Z" fill="#7b8794"/>
+<path d="M 210 808 L 217 796 L 203 796 Z" fill="#7b8794"/>
+<path d="M 440 762 L 440 798" stroke="#7b8794" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M 440 752 L 433 764 L 447 764 Z" fill="#7b8794"/>
+<path d="M 440 808 L 447 796 L 433 796 Z" fill="#7b8794"/>
+<rect x="110" y="808" width="430" height="50" rx="8" fill="#ffffff" stroke="#5f6b7a" stroke-width="2"/>
+<text x="325.0" y="839.0" text-anchor="middle" class="box">LAN8651</text>
+<path d="M 325 858 V 896 M 60 896 H 590" stroke="#d9822b" stroke-width="4" fill="none" stroke-linecap="round"/>
+<text x="341" y="884" text-anchor="start" class="tag" style="fill:#b8650f;stroke:#ffffff">10BASE-T1S pair</text>
+<rect x="640" y="696" width="26" height="20" rx="4" fill="#efe9fb" stroke="#6b4fbb" stroke-width="2"/>
+<text x="678" y="712" text-anchor="start" class="leg">This project</text>
+<rect x="640" y="734" width="26" height="20" rx="4" fill="#e7f5ec" stroke="#2b7a4b" stroke-width="2"/>
+<text x="678" y="750" text-anchor="start" class="leg">Ported open-source code</text>
+<rect x="640" y="772" width="26" height="20" rx="4" fill="#e8f1fb" stroke="#1f5aa6" stroke-width="2"/>
+<text x="678" y="788" text-anchor="start" class="leg">QNX software</text>
+<rect x="640" y="810" width="26" height="20" rx="4" fill="#ffffff" stroke="#5f6b7a" stroke-width="2"/>
+<text x="678" y="826" text-anchor="start" class="leg">Chip</text>
+</svg>

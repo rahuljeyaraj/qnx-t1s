@@ -9,21 +9,13 @@ The driver is split into layers so that most of it is plain C99 that
 builds and runs on any machine. Only the top layer and the bottom layer
 know they are running inside QNX.
 
-```
- io-sock (FreeBSD network stack)
-   |
- io-sock glue          src/if_lan865x.c           io-sock headers only
-   |
- chip layer            src/lan865x.c              plain C99
-   |
- TC6 protocol core     src/oa_tc6.c               plain C99
-   |
- bus operations        struct oa_tc6_bus_ops
-   |                               |
- QNX platform layer            simulator
- src/lan865x_qnx.c             sim/macphy_sim.c   plain C99
- io-spi, rpi_gpio
-```
+![The layers of devs-lan865x.so. It runs inside io-sock, below QNX's network
+stack. The io-sock glue creates the interface lan865x0 and works with a state
+machine that recovers from faults. The chip layer, ported from Apache NuttX
+and Zephyr, sets up the chip and PLCA. The TC6 protocol core, ported from
+Apache NuttX, turns frames into chunks and back. The QNX platform layer
+reaches the LAN8651 through messages to spi-bcm2711 and rpi_gpio. In tests, a
+simulated chip takes its place.](architecture.svg)
 
 ## Layers
 
