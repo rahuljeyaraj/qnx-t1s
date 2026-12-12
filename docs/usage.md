@@ -184,6 +184,40 @@ again. Programs that had sockets in the old instance get errors on them
 `libplms.so.1` are part of the QNX SDP; copy them to the target if its
 image does not have them.
 
+## Running with a security policy
+
+A QNX security policy gives a process a type, and its rules say what a
+process of that type may do.
+[config/secpol.txt.example](../config/secpol.txt.example) has the rules
+for an io-sock instance `/t1s` that runs this driver, with the type
+`io_sock_t1s_t` and a comment for each right. Put them in your own policy
+and compile that with `secpolcompile`.
+
+With the policy in force, the instance needs no root. Start it with its
+type and as io-sock's own user, 33 on the Raspberry Pi image, with the
+groups of the GPIO and SPI devices. Under `plms`:
+
+```
+        command = "/system/bin/io-sock"
+        stype = "io_sock_t1s_t"
+        user = "33:33"
+        groups = [<gpio gid>, <spi gid>]
+```
+
+Without a policy `plms` ignores `stype`, and io-sock then has to start as
+root.
+
+Once the driver is loaded and the address is set, take away the rights
+that the instance needed only to start:
+
+```sh
+SOCK=/t1s sysctl qnx.sec.transition=1
+```
+
+io-sock then changes to the type `io_sock_t1s_t__run`, which
+`pidin -f an_` shows. The driver needs no right to the hardware, because
+it reaches the chip through the SPI driver and `rpi_gpio`.
+
 ## Trying it without hardware
 
 A driver built with `make SIM=1` contains the simulated LAN8650/1 that

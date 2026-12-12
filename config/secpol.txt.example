@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Security policy rules for an io-sock instance that runs the LAN865x
+# driver, for a QNX 8.0 system where a policy is in force. Put them in
+# your own policy, which secpolcompile compiles. docs/usage.md says how to
+# start the instance with its type.
+#
+# The instance has the prefix /t1s. It is not the system's main one.
+#
+# The rules use these types of the rest of the policy. Change the names
+# to the ones it has, and declare them before these rules.
+#
+#   slogger2_t    slogger2, for the log
+#   devb_t        the driver of the disk that the files are on
+#   random_t      random, for /dev/random
+#   spi_t         the SPI driver
+#   rpi_gpio_t    rpi_gpio, for RESET_N and IRQ_N
+#
+# The type of each program that uses the bus needs:
+#
+#   allow <client type> io_sock_t1s_t:channel connect;
+#
+# The type of a program that sets an address with ifconfig also needs the
+# ability network/admin.
+
+type io_sock_t1s_t;
+# io-sock changes to this type when "sysctl qnx.sec.transition=1" runs.
+type io_sock_t1s_t__run;
+derive_type io_sock_t1s_t run io_sock_t1s_t__run;
+
+allow_attach io_sock_t1s_t {
+    # Takes a mount request, which loads a driver.
+    mount:/
+    socket+:/t1s/dev/socket/*
+    /t1s/dev/*
+};
+# "nonroot" gives the rights to the user it starts as. The driver needs no
+# right to the hardware, because it goes through the SPI and GPIO drivers.
+allow io_sock_t1s_t self:ability {
+    nonroot
+    pathspace
+    public_channel
+    # Loads shared libraries, among them this driver.
+    prot_exec
+    map_fixed
+    settypeid:io_sock_t1s_t__run
+};
+allow io_sock_t1s_t { slogger2_t devb_t spi_t rpi_gpio_t }:channel connect;
+
+allow { io_sock_t1s_t io_sock_t1s_t__run } self:ability {
+    nonroot
+    # Reads the group and session of a client.
+    getid
+    # RLIMIT_CHANNELS_NP: more channels than a process may have.
+    rlimit:14
+    mem_lock
+};
+allow { io_sock_t1s_t io_sock_t1s_t__run } random_t:channel connect;
